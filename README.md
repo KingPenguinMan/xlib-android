@@ -1,6 +1,6 @@
 # xlib
 
-当前开发基线为 **0.3.0 稳定版**。
+当前开发基线为 **0.3.1 稳定版**。
 
 一个面向 Android 手机和平板的非官方 z-lib 客户端，使用 Flutter 开发。支持线路检测、登录、搜索、查看书籍详情与评价、书单管理、管理下载任务和查看账户历史记录。
 
@@ -9,7 +9,7 @@
 ## 功能
 
 - 自动检测可用线路，也可手动选择线路。
-- 登录或注册账户，搜索书籍并查看详情。
+- 登录或注册账户，按 EPUB、PDF、MOBI、AZW3 等格式搜索书籍并查看详情。
 - 首页瀑布流推荐，滚动到底部自动加载后续内容。
 - 书籍详情页支持「推荐 / 不推荐」评价，并显示评分人数与评论条数。
 - 点击作者名可进入作者页，查看该作者在库里的其他作品。
@@ -22,10 +22,10 @@
 
 ## 下载
 
-在 [Releases](https://github.com/KingPenguinMan/xlib-android/releases) 下载适合设备的安装包。
+在 [Releases](https://github.com/KingPenguinMan/xlib-android/releases/tag/v0.3.1) 下载适合设备的安装包。
 
-- **普通版**：`xlib-android-v0.3.0-*.apk`
-- **墨水屏版**：`xlib-kindle-v0.3.0-*.apk`
+- **普通版**：`xlib-android-v0.3.1-*.apk`
+- **墨水屏版**：`xlib-kindle-v0.3.1-*.apk`
 
 32 位 ARM 设备选 `armeabi-v7a`，64 位 ARM 手机选 `arm64-v8a`。请选择与原安装包相同的架构覆盖安装。
 
@@ -69,6 +69,8 @@ Android 10 及以上版本通过系统媒体存储写入 `Download/Books`。Andr
 
 本仓库采用 MIT License。项目实现参考了 [heartleo/zlib](https://github.com/heartleo/zlib) 的接口交互方式；保留原项目许可证及版权声明。Flutter 依赖及其许可证信息可通过 `flutter pub deps` 查看。
 
+微信读书接口参考 [olib](https://github.com/shiyi-0x7f/olib-mobile)。
+
 ## 支持项目
 
 xlib 一直免费、开源、无广告。如果在使用中觉得有帮助，可以请我们喝杯咖啡——金额随意，不赞赏也完全不影响使用。
@@ -77,4 +79,4 @@ xlib 一直免费、开源、无广告。如果在使用中觉得有帮助，可
 
 ## 更新说明
 
-[0.3.0 更新说明](releases/v0.3.0-stable/更新说明.md) · [SHA-256 校验值](releases/v0.3.0-stable/SHA256SUMS.txt) · [签名和发布流程](ci/发布流程.md)
+[0.3.1 更新说明](releases/v0.3.1-stable/更新说明.md) · [SHA-256 校验值](releases/v0.3.1-stable/SHA256SUMS.txt) · [签名和发布流程](ci/发布流程.md)

@@ -35,8 +35,29 @@ class BookReaderActivity : Activity() {
         super.onCreate(state)
         file = File(intent.getStringExtra("path") ?: "")
         if (!file.isFile || !file.canonicalPath.startsWith(cacheDir.canonicalPath + "/")) { finish(); return }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+        }
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val safe = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                view.setPadding(safe.left + dp(12), safe.top + dp(8), safe.right + dp(12), safe.bottom + dp(12))
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(insets.systemWindowInsetLeft + dp(12), insets.systemWindowInsetTop + dp(8), insets.systemWindowInsetRight + dp(12), insets.systemWindowInsetBottom + dp(12))
+            }
+            insets
+        }
         setContentView(root)
+        root.post { root.requestApplyInsets() }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         root.addView(header)
         header.addView(Button(this).apply { text = "返回"; setOnClickListener { finish() } })

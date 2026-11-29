@@ -65,8 +65,8 @@ void main() {
       await tester.tap(find.text('收起书名'));
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(detail).maxLines, 2);
-      await tester.ensureVisible(find.text('在线预览'));
-      await tester.tap(find.text('在线预览'));
+      await tester.ensureVisible(find.text('预览'));
+      await tester.tap(find.text('预览'));
       await tester.pumpAndSettle();
       expect(find.byType(PreviewLoader), findsOneWidget);
       expect(find.byType(AlertDialog), findsNothing);

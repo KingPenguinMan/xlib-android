@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:html/parser.dart' as html;
 
 const knownHosts = <String>[
@@ -17,17 +15,21 @@ const knownHosts = <String>[
   'zliba.ru',
 ];
 
-bool trustedOrigin(Uri uri) =>
+const routeBackupPrefix = 'xlib 线路备份 · ';
+
+bool trustedOrigin(Uri uri, [Set<String> customOrigins = const {}]) =>
     uri.scheme == 'https' &&
+    uri.host.isNotEmpty &&
     uri.userInfo.isEmpty &&
-    (uri.port == 0 || uri.port == 443) &&
-    (knownHosts.contains(uri.host) ||
-        knownHosts.any(
-          (host) =>
-              host != 'z-lib.by' &&
-              host != 'z-library.sk' &&
-              uri.host.endsWith('.$host'),
-        ));
+    (customOrigins.contains(uri.origin) ||
+        ((uri.port == 0 || uri.port == 443) &&
+            (knownHosts.contains(uri.host) ||
+                knownHosts.any(
+                  (host) =>
+                      host != 'z-lib.by' &&
+                      host != 'z-library.sk' &&
+                      uri.host.endsWith('.$host'),
+                ))));
 
 String textValue(dynamic value) => value == null ? '' : '$value';
 int intValue(dynamic value, [int fallback = 0]) =>
@@ -78,11 +80,19 @@ class Book {
   DateTime? get localDownloadTime {
     final raw = downloadedAt.trim();
     final timestamp = int.tryParse(raw);
-    if (timestamp == null)
-      return DateTime.tryParse(
-        raw.replaceAll('/', '-').replaceFirst(RegExp(r'\s+'), 'T'),
-      )?.toLocal();
-    final millis = timestamp < 100000000000 ? timestamp * 1000 : timestamp;
+    if (timestamp == null) {
+      final normalized = raw
+          .replaceAll('/', '-')
+          .replaceFirst(RegExp(r'\s+'), 'T');
+      final parsed = DateTime.tryParse(normalized);
+      if (parsed == null) return null;
+      if (parsed.isUtc || !normalized.contains('T')) return parsed.toLocal();
+      // History mirrors may omit the UTC suffix on a server timestamp.
+      return DateTime.tryParse('${normalized}Z')?.toLocal();
+    }
+    final millis = timestamp.abs() < 100000000000
+        ? timestamp * 1000
+        : timestamp;
     return millis.abs() > 8640000000000000
         ? null
         : DateTime.fromMillisecondsSinceEpoch(millis);
@@ -172,7 +182,9 @@ class Book {
     rating: (j['rating'] is num)
         ? (j['rating'] as num).toDouble()
         : double.tryParse(textValue(j['rating'])) ?? 0.0,
-    ratingCount: int.tryParse(textValue(j['ratingCount'])) ?? 0,
+    ratingCount: intValue(j['ratingCount']),
+    commentCount: intValue(j['commentCount'] ?? j['comments_count']),
+    reviewJson: textValue(j['reviewJson']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,

@@ -487,15 +487,21 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ),
       body: SafeArea(
         top: false,
-        child: IndexedStack(
-          index: c.selectedTab,
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            SearchScreen(controller: c, weread: widget.weread),
-            BooklistsScreen(controller: c),
-            HistoryScreen(controller: c),
-            _wereadVisited
-                ? WereadScreen(controller: widget.weread)
-                : const SizedBox.shrink(),
+            IndexedStack(
+              index: c.selectedTab,
+              children: [
+                SearchScreen(controller: c, weread: widget.weread),
+                BooklistsScreen(controller: c),
+                HistoryScreen(controller: c),
+                _wereadVisited
+                    ? WereadScreen(controller: widget.weread)
+                    : const SizedBox.shrink(),
+              ],
+            ),
+            DownloadEdgeHandle(controller: c),
           ],
         ),
       ),
@@ -505,38 +511,48 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             .toDouble(),
         child: SafeArea(child: ProfileScreen(controller: c)),
       ),
-      bottomNavigationBar: NavigationBar(
-        height: 52,
-        backgroundColor: colors.surface,
-        indicatorColor: colors.primary.withValues(alpha: .10),
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        selectedIndex: c.selectedTab,
-        onDestinationSelected: (index) {
-          if (index == 3 && !_wereadVisited) {
-            setState(() => _wereadVisited = true);
-          }
-          c.setTab(index);
-        },
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.menu_book_outlined),
-            selectedIcon: Icon(Icons.menu_book_rounded),
-            label: '首页',
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MediaQuery.removePadding(
+            context: context,
+            removeBottom: true,
+            child: DownloadProgressBar(controller: c),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.collections_bookmark_outlined),
-            selectedIcon: Icon(Icons.collections_bookmark_rounded),
-            label: '书单',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.history_outlined),
-            selectedIcon: Icon(Icons.history_rounded),
-            label: '历史',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.auto_stories_outlined),
-            selectedIcon: Icon(Icons.auto_stories_rounded),
-            label: '微信读书',
+          NavigationBar(
+            height: 52,
+            backgroundColor: colors.surface,
+            indicatorColor: colors.primary.withValues(alpha: .10),
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+            selectedIndex: c.selectedTab,
+            onDestinationSelected: (index) {
+              if (index == 3 && !_wereadVisited) {
+                setState(() => _wereadVisited = true);
+              }
+              c.setTab(index);
+            },
+            destinations: [
+              const NavigationDestination(
+                icon: Icon(Icons.menu_book_outlined),
+                selectedIcon: Icon(Icons.menu_book_rounded),
+                label: '首页',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.collections_bookmark_outlined),
+                selectedIcon: Icon(Icons.collections_bookmark_rounded),
+                label: '书单',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.history_outlined),
+                selectedIcon: Icon(Icons.history_rounded),
+                label: '历史',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.auto_stories_outlined),
+                selectedIcon: Icon(Icons.auto_stories_rounded),
+                label: '微信读书',
+              ),
+            ],
           ),
         ],
       ),

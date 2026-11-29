@@ -37,7 +37,31 @@ class _AuthorPageState extends State<AuthorPage> {
       _error = '';
     });
     try {
-      final result = await widget.controller.authorBooks(widget.authorProfile);
+      final c = widget.controller;
+      List<Book> result = [];
+      if (widget.authorProfile.isNotEmpty && c.loggedIn) {
+        try {
+          result = await c.authorBooks(widget.authorProfile);
+        } catch (_) {
+          if (widget.author.trim().isEmpty) rethrow;
+        }
+      }
+      if (result.isEmpty && widget.author.trim().isNotEmpty) {
+        final page = c.loggedIn
+            ? await c.read(
+                (o, s) => c.api.search(o, s, widget.author, 1, '', ''),
+              )
+            : await c.readAnon(
+                (o) => c.api.search(o, null, widget.author, 1, '', ''),
+              );
+        result = page.books
+            .where(
+              (b) => b.author.toLowerCase().contains(
+                widget.author.trim().toLowerCase(),
+              ),
+            )
+            .toList();
+      }
       if (mounted) setState(() => _books = result);
     } catch (e) {
       if (mounted) setState(() => _error = '$e');

@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -68,6 +72,155 @@ class ReaderController extends ChangeNotifier {
       native = native ?? NativeBridge();
   String version = '';
   bool hideGroupInvite = false;
+  bool downloadBarHidden = false;
+  Alignment downloadHandleAlignment = const Alignment(1, .36);
+  Future<void> setDownloadHandleAlignment(Alignment alignment) async {
+    downloadHandleAlignment = alignment;
+    changed();
+    await persist();
+  }
+
+  Future<void> setDownloadBarHidden(bool value) async {
+    downloadBarHidden = value;
+    changed();
+    await persist();
+  }
+
+  static Uri? parseRoute(String input) {
+    final value = input.trim();
+    final uri = Uri.tryParse(value.contains('://') ? value : 'https://$value');
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !RegExp(r'^[a-z0-9.-]+$', caseSensitive: false).hasMatch(uri.host) ||
+        uri.port < 1 ||
+        uri.port > 65535)
+      return null;
+    return uri;
+  }
+
+  Future<void> addRoute(String input) async {
+    final uri = parseRoute(input);
+    if (uri == null) throw const ApiException('请输入 HTTPS 域名，可带端口，不含路径');
+    final origin = uri.origin;
+    if (knownHosts.any((h) => origin == 'https://$h') ||
+        !api.customOrigins.add(origin)) {
+      throw const ApiException('这条线路已经在列表中');
+    }
+    await persist();
+    await _probeFuture;
+    await probeRoutes();
+  }
+
+  Future<void> deleteCustomRoute(String origin) async {
+    while (_probeFuture != null) {
+      await _probeFuture;
+    }
+    if (!api.customOrigins.remove(origin)) return;
+    routes.removeWhere(
+      (r) => r.origin == origin || r.effectiveOrigin == origin,
+    );
+    if (activeOrigin == origin) {
+      automatic = true;
+      activeOrigin =
+          routes.where((r) => r.usable).firstOrNull?.effectiveOrigin ??
+          'https://${knownHosts.first}';
+    }
+    changed();
+    await persist();
+    await probeRoutes();
+  }
+
+  bool migratingRoutes = false;
+  String routeTransferCode() {
+    if (api.customOrigins.isEmpty) throw const ApiException('没有可导出的自定义线路');
+    final sorted = api.customOrigins.toList()..sort();
+    final bytes = utf8.encode(jsonEncode(sorted));
+    return 'XLIB1.${sha256.convert(bytes)}.${base64Url.encode(bytes)}';
+  }
+
+  List<String> decodeRouteBackup(String payload) {
+    try {
+      final parts = payload.trim().split('.');
+      if (parts.length != 3 || parts.first != 'XLIB1')
+        throw const FormatException();
+      final bytes = base64Url.decode(parts.last);
+      if (sha256.convert(bytes).toString() != parts[1])
+        throw const FormatException();
+      final raw = jsonDecode(utf8.decode(bytes));
+      if (raw is! List || raw.isEmpty) throw const FormatException();
+      final origins = <String>{};
+      for (final item in raw) {
+        final uri = item is String ? parseRoute(item) : null;
+        if (uri == null || item != uri.origin) throw const FormatException();
+        if (!knownHosts.any((h) => item == 'https://$h'))
+          origins.add(uri.origin);
+      }
+      return origins.toList()..sort();
+    } catch (_) {
+      throw const ApiException('线路备份不完整或格式不正确，请在旧设备重新备份');
+    }
+  }
+
+  Future<List<String>> fetchRouteBackup() async {
+    final account = session?.userId;
+    final snapshot = await read((o, s) => api.latestRouteBackup(o, s));
+    if (session?.userId != account) throw const ApiException('账号已切换，请重新读取备份');
+    if (snapshot == null) throw const ApiException('这个账号还没有线路备份，请先在旧设备备份');
+    return decodeRouteBackup(snapshot.description);
+  }
+
+  Future<void> backupCustomRoutes() async {
+    if (migratingRoutes) throw const ApiException('已有线路备份正在进行');
+    final account = session;
+    if (account == null) throw const ApiException('请先登录账号');
+    if (api.customOrigins.isEmpty) throw const ApiException('当前没有可备份的自定义线路');
+    migratingRoutes = true;
+    changed();
+    try {
+      final payload = routeTransferCode();
+      await ensureRoute();
+      final origin = activeOrigin;
+      final current = await api.latestRouteBackup(origin, account);
+      if (session?.userId != account.userId) throw const ApiException('账号已切换');
+      if (current?.description == payload) return;
+      final title =
+          '$routeBackupPrefix${DateTime.now().toUtc().millisecondsSinceEpoch}';
+      await api.createBooklist(
+        origin,
+        account,
+        title: title,
+        description: payload,
+        isPrivate: true,
+      );
+      final saved = await api.latestRouteBackup(origin, account);
+      if (saved?.description != payload)
+        throw const ApiException('未能完整回读账号备份，请稍后检查后再迁移');
+    } finally {
+      migratingRoutes = false;
+      changed();
+    }
+  }
+
+  Future<int> importCustomRoutes(List<String> origins, String accountId) async {
+    if (session?.userId != accountId) throw const ApiException('账号已切换，请重新读取备份');
+    final before = api.customOrigins.length;
+    api.customOrigins.addAll(origins);
+    final count = api.customOrigins.length - before;
+    if (count > 0) {
+      changed();
+      await persist();
+      await _probeFuture;
+      await probeRoutes();
+    }
+    return count;
+  }
+
   bool hideUpdatePrompt = false;
   List<AppRelease> releases = [];
   bool releasesLoading = false;
@@ -209,12 +362,27 @@ class ReaderController extends ChangeNotifier {
   Future<void> init() async {
     try {
       final settings = await native.loadSettings();
+      downloadBarHidden = settings['downloadBarHidden'] == true;
+      final x = settings['downloadHandleX'];
+      final y = settings['downloadHandleY'];
+      if (x is num && x.isFinite && y is num && y.isFinite) {
+        downloadHandleAlignment = Alignment(
+          x.clamp(-1, 1).toDouble(),
+          y.clamp(-1, 1).toDouble(),
+        );
+      }
+      for (final value
+          in (settings['customOrigins'] as List? ?? []).whereType<String>()) {
+        final uri = parseRoute(value);
+        if (uri != null) api.customOrigins.add(uri.origin);
+      }
       hideGroupInvite = settings['hideGroupInvite'] == true;
       hideUpdatePrompt = settings['hideUpdatePrompt'] == true;
       version = await native.appVersion();
       automatic = settings['automatic'] != false;
       final savedOrigin = textValue(settings['origin']);
-      if (savedOrigin.isNotEmpty && trustedOrigin(Uri.parse(savedOrigin)))
+      if (savedOrigin.isNotEmpty &&
+          trustedOrigin(Uri.parse(savedOrigin), api.customOrigins))
         activeOrigin = savedOrigin;
       theme = ThemeMode.values.firstWhere(
         (t) => t.name == settings['theme'],
@@ -277,6 +445,10 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> persist() => native.saveSettings({
+    'downloadBarHidden': downloadBarHidden,
+    'downloadHandleX': downloadHandleAlignment.x,
+    'downloadHandleY': downloadHandleAlignment.y,
+    'customOrigins': api.customOrigins.toList(),
     'hideGroupInvite': hideGroupInvite,
     'hideUpdatePrompt': hideUpdatePrompt,
     'automatic': automatic,
@@ -593,11 +765,13 @@ class ReaderController extends ChangeNotifier {
     probing = true;
     final first = _firstRoute = Completer<void>();
     final previous = activeOrigin;
-    final hosts = [...knownHosts];
-    final preferred = Uri.tryParse(previous)?.host;
-    if (preferred != null && hosts.remove(preferred))
-      hosts.insert(0, preferred);
-    routes = hosts.map((h) => RouteInfo('https://$h')).toList();
+    final hosts = [
+      for (final h in knownHosts) 'https://$h',
+      ...api.customOrigins,
+    ];
+    final preferred = previous;
+    if (hosts.remove(preferred)) hosts.insert(0, preferred);
+    routes = hosts.map((origin) => RouteInfo(origin)).toList();
     changed();
     var cursor = 0;
     Future<void> worker() async {
@@ -635,7 +809,9 @@ class ReaderController extends ChangeNotifier {
       // Keep the fastest working entry for each final HTTPS origin.
       routes = [
         for (final route in usable)
-          if (destinations.add(route.effectiveOrigin)) route,
+          if (destinations.add(route.effectiveOrigin) ||
+              api.customOrigins.contains(route.origin))
+            route,
         ...routes.where((route) => !route.usable),
       ];
       if (usable.isEmpty) say('暂未发现可用线路。请检查网络后重新检测，也可稍后重试');
@@ -779,7 +955,13 @@ class ReaderController extends ChangeNotifier {
   }) async {
     final input = value.trim();
     if (input.isEmpty) return;
-    if (query != input) searchPage = null;
+    final append =
+        page > 1 &&
+        query == input &&
+        (fileFormat == null || fileFormat == format) &&
+        (lang == null || lang == language);
+    if (!append) searchPage = null;
+    final previous = searchPage;
     query = input;
     format = fileFormat ?? format;
     language = lang ?? language;
@@ -798,7 +980,17 @@ class ReaderController extends ChangeNotifier {
               (o) => api.search(o, null, input, page, format, language),
             );
       if (generation != _searchGeneration) return;
-      searchPage = result;
+      final seen = <String>{...?previous?.books.map((book) => book.ref)};
+      searchPage = append && previous != null
+          ? BookPage(
+              [
+                ...previous.books,
+                ...result.books.where((book) => seen.add(book.ref)),
+              ],
+              result.page,
+              result.totalPages,
+            )
+          : result;
       recent.remove(input);
       recent.insert(0, input);
       recent = recent.take(10).toList();
@@ -1174,6 +1366,16 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
+  bool _historyRefreshPending = false;
+  void refreshDownloadAccount() {
+    unawaited(loadProfile());
+    if (historyLoading) {
+      _historyRefreshPending = true;
+    } else {
+      unawaited(loadHistory());
+    }
+  }
+
   Future<void> loadHistory({int page = 1}) async {
     if (historyLoading || !loggedIn) return;
     final historyUser = session?.userId;
@@ -1226,6 +1428,10 @@ class ReaderController extends ChangeNotifier {
     } finally {
       historyLoading = false;
       changed();
+      if (_historyRefreshPending) {
+        _historyRefreshPending = false;
+        unawaited(loadHistory());
+      }
     }
   }
 
@@ -1256,16 +1462,8 @@ class ReaderController extends ChangeNotifier {
         : incoming.downloadedAt,
   );
 
-  int _historyTime(Book book) {
-    final raw = book.downloadedAt.trim();
-    final numeric = int.tryParse(raw);
-    if (numeric != null)
-      return numeric < 100000000000 ? numeric * 1000 : numeric;
-    final normalized = raw
-        .replaceAll('/', '-')
-        .replaceFirst(RegExp(r'\s+'), 'T');
-    return DateTime.tryParse(normalized)?.millisecondsSinceEpoch ?? 0;
-  }
+  int _historyTime(Book book) =>
+      book.localDownloadTime?.millisecondsSinceEpoch ?? 0;
 
   String _historyIdentity(Book book) {
     final normalizedTitle = book.title
@@ -1277,8 +1475,14 @@ class ReaderController extends ChangeNotifier {
     return book.id.isNotEmpty ? 'id:${book.id}' : 'ref:${book.ref}';
   }
 
+  bool _profileRefreshPending = false;
+
   Future<void> loadProfile() async {
-    if (profileLoading || !loggedIn) return;
+    if (!loggedIn) return;
+    if (profileLoading) {
+      _profileRefreshPending = true;
+      return;
+    }
     profileLoading = true;
     profileError = '';
     changed();
@@ -1289,6 +1493,10 @@ class ReaderController extends ChangeNotifier {
     } finally {
       profileLoading = false;
       changed();
+      if (_profileRefreshPending) {
+        _profileRefreshPending = false;
+        unawaited(loadProfile());
+      }
     }
   }
 
@@ -1343,6 +1551,7 @@ class ReaderController extends ChangeNotifier {
       final cached = refreshLink ? null : _downloadLinkCache[book.ref];
       final link = cached ?? await api.fileUrl(origin, s, book);
       _downloadLinkCache[book.ref] = link;
+      if (cached == null) refreshDownloadAccount();
       await native.download(book, link, api.downloadHeaders(origin, s), origin);
       await refreshDownloads();
       say('已加入下载队列，可在侧边栏「下载任务」查看');
@@ -1353,11 +1562,24 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
+  bool _downloadsRefreshPending = false;
   Future<void> refreshDownloads() async {
-    if (_refreshingDownloads) return;
+    if (_refreshingDownloads) {
+      _downloadsRefreshPending = true;
+      return;
+    }
     _refreshingDownloads = true;
     try {
+      final completed = downloads
+          .where((d) => d.complete)
+          .map((d) => d.id)
+          .toSet();
       downloads = await native.downloads();
+      if (downloads.any(
+        (d) => ready && d.complete && !completed.contains(d.id),
+      )) {
+        refreshDownloadAccount();
+      }
       downloads.sort((a, b) => b.created.compareTo(a.created));
       selectedDownloadIds.removeWhere(
         (id) => !downloads.any((d) => d.id == id),
@@ -1367,6 +1589,10 @@ class ReaderController extends ChangeNotifier {
       /* transient channel unavailability is retried on resume */
     } finally {
       _refreshingDownloads = false;
+      if (_downloadsRefreshPending) {
+        _downloadsRefreshPending = false;
+        unawaited(refreshDownloads());
+      }
     }
   }
 

@@ -40,15 +40,14 @@ class _PreviewLoaderState extends State<PreviewLoader> {
       if (session == null) throw const FormatException('请先登录账户');
       final origin = c.activeOrigin;
       final link = await c.api.fileUrl(origin, session, widget.book);
+      c.refreshDownloadAccount();
       if (!mounted) return;
       var url = Uri.parse(link);
       HttpClientResponse? stream;
       final originUri = Uri.parse(origin);
       // 复用主传输层的 cookie 池（含 bsrv 这类防爬 cookie），
       // 预览以前用独立连接拿不到它们，会被 /dl/ 直接挡成 503。
-      final jar = <String, String>{
-        ...c.api.transport.cookies(originUri.origin),
-      };
+      final jars = <String, Map<String, String>>{};
 
       Future<HttpClientResponse> fetch(Uri target) async {
         final req = await client.getUrl(target);
@@ -57,7 +56,11 @@ class _PreviewLoaderState extends State<PreviewLoader> {
         if (target.origin == originUri.origin) {
           c.api.downloadHeaders(origin, session).forEach(req.headers.set);
         }
-        final merged = {...jar, ...c.api.transport.cookies(target.origin)};
+        final jar = jars.putIfAbsent(
+          target.origin,
+          () => {...c.api.transport.cookies(target.origin)},
+        );
+        final merged = jar;
         if (merged.isNotEmpty) {
           req.headers.set(
             'Cookie',
@@ -135,6 +138,7 @@ class _PreviewLoaderState extends State<PreviewLoader> {
       if (received == 0 ||
           (stream.contentLength >= 0 && received != stream.contentLength))
         throw const FormatException('书籍传输不完整');
+      c.refreshDownloadAccount();
       await NativeBridge.channel.invokeMethod<void>('openPreview', {
         'path': file.path,
         'title': widget.book.title,

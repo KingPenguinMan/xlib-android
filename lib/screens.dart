@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'controller.dart';
 import 'domain.dart';
+import 'eink.dart';
 import 'native.dart';
 import 'preview_loader.dart';
 import 'author_page.dart';
@@ -459,6 +460,7 @@ class _SearchPageState extends State<SearchPage> {
     if (scope != SearchScope.zlib && weread.connected) {
       tasks.add(weread.search(text));
     }
+    _toTop();
     await Future.wait(tasks);
   }
 
@@ -504,6 +506,40 @@ class _SearchPageState extends State<SearchPage> {
             ],
           ),
         ),
+        if (scope != SearchScope.weread)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: DropdownButtonFormField<String>(
+              initialValue: widget.controller.format,
+              decoration: const InputDecoration(
+                labelText: 'xlib 书籍格式',
+                isDense: true,
+              ),
+              items: [
+                const DropdownMenuItem(value: '', child: Text('全部格式')),
+                for (final format in [
+                  'EPUB',
+                  'PDF',
+                  'MOBI',
+                  'AZW3',
+                  'AZW',
+                  'TXT',
+                  'FB2',
+                  'DJVU',
+                  'CBZ',
+                  'CBR',
+                ])
+                  DropdownMenuItem(
+                    value: format.toLowerCase(),
+                    child: Text(format),
+                  ),
+              ],
+              onChanged: (value) {
+                widget.controller.format = value ?? '';
+                if (input.text.trim().isNotEmpty) submit();
+              },
+            ),
+          ),
         if (scope != SearchScope.zlib && !connected)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 4, 6, 0),
@@ -563,6 +599,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ],
         ),
+        bottomNavigationBar: DownloadProgressBar(controller: c),
         body: SafeArea(
           child: Stack(
             children: [
@@ -782,6 +819,7 @@ class _SearchPageState extends State<SearchPage> {
                   onTop: _toTop,
                 ),
               ),
+              DownloadEdgeHandle(controller: c),
             ],
           ),
         ),
@@ -839,6 +877,160 @@ class BookAction extends StatelessWidget {
             }),
       icon: Icon(
         busy ? Icons.downloading_rounded : Icons.download_for_offline_outlined,
+      ),
+    );
+  }
+}
+
+/// 点击展开下载进度，长按可在导航栏上方的内容区移动。
+class DownloadEdgeHandle extends StatefulWidget {
+  const DownloadEdgeHandle({super.key, required this.controller});
+  final ReaderController controller;
+  @override
+  State<DownloadEdgeHandle> createState() => _DownloadEdgeHandleState();
+}
+
+class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
+  static const double _size = 48;
+  Alignment? _dragAlignment;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    if (!c.downloadBarHidden ||
+        (c.downloads.isEmpty && c.resolvingDownloads.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final alignment = _dragAlignment ?? c.downloadHandleAlignment;
+        double move(double start, double delta, double extent) =>
+            extent <= _size
+            ? start
+            : (start + 2 * delta / (extent - _size))
+                  .clamp(-1.0, 1.0)
+                  .toDouble();
+        return Align(
+          alignment: alignment,
+          child: GestureDetector(
+            onLongPressStart: (_) =>
+                setState(() => _dragAlignment = c.downloadHandleAlignment),
+            onLongPressMoveUpdate: (details) {
+              final start = c.downloadHandleAlignment;
+              final delta = details.offsetFromOrigin;
+              setState(
+                () => _dragAlignment = Alignment(
+                  move(start.x, delta.dx, constraints.maxWidth),
+                  move(start.y, delta.dy, constraints.maxHeight),
+                ),
+              );
+            },
+            onLongPressEnd: (_) {
+              final position = _dragAlignment;
+              setState(() => _dragAlignment = null);
+              if (position != null)
+                unawaited(c.setDownloadHandleAlignment(position));
+            },
+            onLongPressCancel: () {
+              if (_dragAlignment != null) setState(() => _dragAlignment = null);
+            },
+            child: Tooltip(
+              message: '展开下载进度',
+              triggerMode: TooltipTriggerMode.manual,
+              child: Material(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                shape: const StadiumBorder(),
+                child: InkWell(
+                  customBorder: const StadiumBorder(),
+                  onTap: () => c.setDownloadBarHidden(false),
+                  child: SizedBox.square(
+                    dimension: _size,
+                    child: Icon(
+                      alignment.x < 0
+                          ? Icons.chevron_right
+                          : Icons.chevron_left,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class DownloadProgressBar extends StatelessWidget {
+  final ReaderController controller;
+  const DownloadProgressBar({super.key, required this.controller});
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    if (c.downloadBarHidden) return const SizedBox.shrink();
+    final active = c.downloads.where((d) => d.active).toList();
+    final item = active.isNotEmpty ? active.first : c.downloads.firstOrNull;
+    final resolving = c.resolvingDownloads.isNotEmpty;
+    if (item == null && !resolving) return const SizedBox.shrink();
+    final status = resolving
+        ? '正在获取下载链接…'
+        : item!.active
+        ? '${active.length} 个下载中 · ${item.progress == null ? '接收中' : '${(item.progress! * 100).toStringAsFixed(0)}%'}'
+        : item.complete
+        ? '下载完成'
+        : item.status == 'paused'
+        ? '下载已暂停'
+        : '下载未完成';
+    return SafeArea(
+      top: false,
+      child: Material(
+        elevation: 8,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      resolving ? status : item!.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (!resolving)
+                      Text(
+                        status,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      value: resolving ? null : item!.progress,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '收起到屏幕边缘',
+                icon: const Icon(Icons.visibility_off_outlined),
+                onPressed: () => c.setDownloadBarHidden(true),
+              ),
+              TextButton(
+                onPressed: () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (_) => FractionallySizedBox(
+                    heightFactor: .92,
+                    child: DownloadsScreen(controller: c),
+                  ),
+                ),
+                child: const Text('查看'),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -2219,24 +2411,68 @@ class BooklistBooksPage extends StatefulWidget {
 }
 
 class _BooklistBooksPageState extends State<BooklistBooksPage> {
+  final _scroll = ScrollController();
+  bool _showTop = false;
   BookPage? _page;
   bool _loading = false;
   String _error = '';
+  bool _hasMore = true;
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     _load();
   }
 
+  void _onScroll() {
+    final show = _scroll.offset > 280;
+    if (_showTop != show) setState(() => _showTop = show);
+  }
+
+  void _toTop() {
+    if (!_scroll.hasClients) return;
+    if (einkMode) {
+      _scroll.jumpTo(0);
+    } else {
+      _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (_loading || !_hasMore) return;
     setState(() {
       _loading = true;
       _error = '';
     });
     try {
-      final result = await widget.controller.booklistBooks(widget.list.href);
-      if (mounted) setState(() => _page = result);
+      final next = (_page?.page ?? 0) + 1;
+      final result = await widget.controller.booklistBooks(
+        widget.list.href,
+        page: next,
+      );
+      if (mounted)
+        setState(() {
+          final old = _page?.books ?? <Book>[];
+          final seen = old.map((b) => b.ref).toSet();
+          final added = result.books.where((b) => seen.add(b.ref)).toList();
+          final merged = [...old, ...added];
+          _hasMore =
+              added.isNotEmpty &&
+              (result.totalPages > next ||
+                  merged.length < widget.list.quantity);
+          _page = BookPage(merged, next, result.totalPages);
+        });
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -2250,17 +2486,26 @@ class _BooklistBooksPageState extends State<BooklistBooksPage> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(widget.list.title)),
+      floatingActionButton: ScrollQuickActions(
+        visible: _showTop,
+        tag: 'booklist-${widget.list.id}',
+        onTop: _toTop,
+      ),
       body: SafeArea(
         child: _loading && books.isEmpty
             ? const Center(child: CircularProgressIndicator())
-            : _error.isNotEmpty
+            : _error.isNotEmpty && books.isEmpty
             ? ListView(
                 padding: const EdgeInsets.all(14),
                 children: [ErrorPanel(message: _error, onRetry: _load)],
               )
             : ListView(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+                controller: _scroll,
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 72),
                 children: [
+                  Text(
+                    '已显示 ${books.length} 本${widget.list.quantity > 0 ? ' / 共 ${widget.list.quantity} 本' : ''}',
+                  ),
                   if (widget.list.description.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 14),
@@ -2288,6 +2533,13 @@ class _BooklistBooksPageState extends State<BooklistBooksPage> {
                               showBookDetails(context, widget.controller, book),
                         ),
                       ),
+                    ),
+                  if (_error.isNotEmpty)
+                    ErrorPanel(message: _error, onRetry: _load),
+                  if (_hasMore && books.isNotEmpty)
+                    OutlinedButton(
+                      onPressed: _loading ? null : _load,
+                      child: Text(_loading ? '加载中…' : '显示更多'),
                     ),
                 ],
               ),
@@ -2896,7 +3148,9 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
 
   Future<void> load() async {
     try {
-      book = await widget.controller.details(widget.initial);
+      final detailed = await widget.controller.details(widget.initial);
+      if (!mounted) return;
+      setState(() => book = detailed);
       // 详情接口内部可能因 hash 不匹配换了书的版本，评论数会丢。
       // 这里用「详情返回的 hash」和「原始搜索结果的 hash」都试一次。
       if (book.commentCount == 0) {
@@ -3046,7 +3300,9 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                       ),
                       const SizedBox(height: 8),
                       InkWell(
-                        onTap: book.authorProfile.isEmpty
+                        onTap:
+                            book.author.trim().isEmpty &&
+                                book.authorProfile.isEmpty
                             ? null
                             : () => Navigator.push<void>(
                                 context,
@@ -3061,16 +3317,23 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              book.author.isEmpty ? '作者信息暂缺' : book.author,
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(
-                                    color: book.authorProfile.isEmpty
-                                        ? null
-                                        : Theme.of(context).colorScheme.primary,
-                                  ),
+                            Flexible(
+                              child: Text(
+                                book.author.isEmpty ? '作者信息暂缺' : book.author,
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(
+                                      color:
+                                          book.author.trim().isEmpty &&
+                                              book.authorProfile.isEmpty
+                                          ? null
+                                          : Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                    ),
+                              ),
                             ),
-                            if (book.authorProfile.isNotEmpty) ...[
+                            if (book.author.trim().isNotEmpty ||
+                                book.authorProfile.isNotEmpty) ...[
                               const SizedBox(width: 4),
                               Icon(
                                 Icons.open_in_new,

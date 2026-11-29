@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:html/parser.dart' as html;
 import 'package:flutter/foundation.dart';
 
 import 'domain.dart';
@@ -52,6 +53,8 @@ abstract class ApiTransport {
 }
 
 class HttpTransport implements ApiTransport {
+  final Set<String> customOrigins;
+  HttpTransport({this.customOrigins = const {}});
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 7);
   final Map<String, Map<String, String>> _cookies = {};
@@ -73,7 +76,8 @@ class HttpTransport implements ApiTransport {
     Duration timeout = const Duration(seconds: 14),
   }) async {
     var uri = Uri.parse(origin).resolve(path);
-    if (!trustedOrigin(uri)) throw const ApiException('线路地址不受支持，请选择列表中的线路');
+    if (!trustedOrigin(uri, customOrigins))
+      throw const ApiException('线路地址不受支持，请选择列表中的线路');
     var verb = method;
     var payload = form;
     var challengeCount = 0;
@@ -164,7 +168,7 @@ class HttpTransport implements ApiTransport {
             throw const ApiException('线路反复跳转，请换一条线路', retryable: true);
           }
           final next = uri.resolve(location);
-          if (!trustedOrigin(next))
+          if (!trustedOrigin(next, customOrigins))
             throw const ApiException('线路跳转到未知地址，已停止连接', retryable: true);
           if (verb == 'POST' && next.origin != uri.origin) {
             throw const ApiException('登录线路发生变化，请重新检测线路后再登录', retryable: true);
@@ -210,9 +214,11 @@ class HttpTransport implements ApiTransport {
 }
 
 class LibraryApi {
-  final ApiTransport transport;
-  LibraryApi({ApiTransport? transport})
-    : transport = transport ?? HttpTransport();
+  final Set<String> customOrigins = {};
+  late final ApiTransport transport;
+  LibraryApi({ApiTransport? transport}) {
+    this.transport = transport ?? HttpTransport(customOrigins: customOrigins);
+  }
   void close() => transport.close();
 
   BookPage _resolveCovers(BookPage page, String origin) {
@@ -403,6 +409,30 @@ class LibraryApi {
   }
 
   /// 从详情页 HTML 补齐文字评论和作者主页（EAPI 详情里没有这两项）。
+  static String? authorLinkFromHtml(String source) {
+    for (final a in html.parse(source).querySelectorAll('a[href]')) {
+      final uri = Uri.tryParse(a.attributes['href']!);
+      if (uri != null &&
+          uri.path.startsWith('/author/') &&
+          uri.path.length > 8) {
+        return uri.path;
+      }
+    }
+    return null;
+  }
+
+  static int commentCountFromHtml(String source) {
+    final doc = html.parse(source);
+    final tab = doc.querySelector('[z-tab="comments"]');
+    final count = RegExp(r'[0-9][0-9,]*').firstMatch(tab?.text ?? '');
+    if (count != null) return intValue(count[0]!.replaceAll(',', ''));
+    final match = RegExp(
+      r'(?:Comments|评论)\s*[:：(（]?\s*([0-9][0-9,]*)',
+      caseSensitive: false,
+    ).firstMatch(doc.body?.text ?? '');
+    return intValue(match?[1]?.replaceAll(',', ''));
+  }
+
   Future<Book> _enrichFromHtml(
     String origin,
     Session session,
@@ -416,15 +446,9 @@ class LibraryApi {
         timeout: const Duration(seconds: 20),
       );
       final body = r.body;
-      final authorLink = RegExp(r"href='(/author/[^']+)'")
-          .firstMatch(body)
-          ?.group(1);
+      final authorLink = authorLinkFromHtml(body);
       // 文字评论条数：官方页面 Comments N。
-      final commentCount =
-          int.tryParse(
-            RegExp(r'Comments\s+(\d+)').firstMatch(body)?.group(1) ?? '',
-          ) ??
-          0;
+      final commentCount = commentCountFromHtml(body);
       final reviewRe = RegExp(
         r'"reviewBody"\s*:\s*"((?:[^"\\]|\\.)*)"'
         r'[\s\S]{0,400}?"name"\s*:\s*"([^"]*)"'
@@ -476,9 +500,7 @@ class LibraryApi {
       timeout: const Duration(seconds: 24),
     );
     // 详情页里的作者主页链接：/author/<urlencoded 作者名>（单引号 href）。
-    final authorLink = RegExp(r"href='(/author/[^']+)'")
-        .firstMatch(r.body)
-        ?.group(1);
+    final authorLink = authorLinkFromHtml(r.body);
     // 页面里的 JSON-LD 汇总评分：ratingValue / ratingCount。
     final ratingMatch = RegExp(r'"ratingValue"\s*:\s*"?([\d.]+)"?')
         .firstMatch(r.body);
@@ -487,11 +509,7 @@ class LibraryApi {
     final rating = double.tryParse(ratingMatch?.group(1) ?? '') ?? 0.0;
     final ratingCount = int.tryParse(countMatch?.group(1) ?? '') ?? 0;
     // 文字评论条数（Comments N）。
-    final commentCount =
-        int.tryParse(
-          RegExp(r'Comments\s+(\d+)').firstMatch(r.body)?.group(1) ?? '',
-        ) ??
-        0;
+    final commentCount = commentCountFromHtml(r.body);
     // 解析 JSON-LD 里的文字评论：每条 review 抓正文/作者/日期/评分。
     final reviewList = <Map<String, dynamic>>[];
     final reviewRe = RegExp(
@@ -640,11 +658,7 @@ class LibraryApi {
         timeout: const Duration(seconds: 20),
       );
       final body = r.body;
-      final total =
-          int.tryParse(
-            RegExp(r'Comments\s+(\d+)').firstMatch(body)?.group(1) ?? '',
-          ) ??
-          0;
+      final total = commentCountFromHtml(body);
       final items = <Map<String, dynamic>>[];
       final reviewRe = RegExp(
         r'"reviewBody"\s*:\s*"((?:[^"\\]|\\.)*)"'
@@ -1014,6 +1028,46 @@ class LibraryApi {
   Future<BooklistPage> myBooklists(String origin, Session session) =>
       _parseBooklistPage(origin, session, '/booklists/my');
 
+  /// Find the newest xlib snapshot in the signed-in user's own lists.
+  Future<Booklist?> latestRouteBackup(String origin, Session session) async {
+    var page = 1;
+    Booklist? latest;
+    final visited = <int>{};
+    while (visited.add(page)) {
+      final response = await transport.request(
+        origin,
+        '/booklists/my?page=$page',
+        session: session,
+      );
+      if (response.status != 200) throw const ApiException('无法读取账号中的线路备份');
+      final doc = html.parse(response.body);
+      for (final node in doc.querySelectorAll('z-booklist[topic]')) {
+        final title = node.attributes['topic']!;
+        if (!title.startsWith(routeBackupPrefix) ||
+            int.tryParse(title.substring(routeBackupPrefix.length)) == null)
+          continue;
+        if (latest == null || title.compareTo(latest.title) > 0) {
+          latest = Booklist(
+            id: node.attributes['id'] ?? '',
+            title: title,
+            description: node.attributes['description'] ?? '',
+          );
+        }
+      }
+      final pages = <int>[];
+      for (final link in doc.querySelectorAll('a[href]')) {
+        final uri = response.uri.resolve(link.attributes['href']!);
+        final next = int.tryParse(uri.queryParameters['page'] ?? '');
+        if (uri.path == '/booklists/my' && next != null && next > page)
+          pages.add(next);
+      }
+      if (pages.isEmpty) break;
+      pages.sort();
+      page = pages.first;
+    }
+    return latest;
+  }
+
   /// 请求书单页并解析 `<z-booklist>` 卡片。
   Future<BooklistPage> _parseBooklistPage(
     String origin,
@@ -1298,22 +1352,28 @@ class LibraryApi {
     String href,
     int page,
   ) async {
-    final sep = href.contains('?') ? '&' : '?';
+    final uri = Uri.parse(href);
+    final path = uri
+        .replace(queryParameters: {...uri.queryParameters, 'page': '$page'})
+        .toString();
     final response = await transport.request(
       origin,
-      '$href${sep}page=$page',
+      path,
       session: session,
       timeout: const Duration(seconds: 24),
     );
     final books = _parseBookcards(response.body);
-    if (books.isEmpty) {
+    if (books.isEmpty && page == 1) {
       throw const ApiException('这个书单暂时读不出书，请稍后重试', retryable: true);
     }
     var hasNext = false;
-    for (final match in RegExp(
-      r'/booklists?/\d+\?page=(\d+)',
-    ).allMatches(response.body)) {
-      final value = int.tryParse(match.group(1) ?? '') ?? 0;
+    final doc = html.parse(response.body);
+    for (final link in doc.querySelectorAll('a[href]')) {
+      final target = Uri.tryParse(link.attributes['href'] ?? '');
+      if (target == null) continue;
+      final resolved = uri.resolveUri(target);
+      if (resolved.path != uri.path) continue;
+      final value = int.tryParse(target.queryParameters['page'] ?? '') ?? 0;
       if (value > page) {
         hasNext = true;
         break;

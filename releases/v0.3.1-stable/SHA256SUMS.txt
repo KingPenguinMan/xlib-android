@@ -1,0 +1,4 @@
+617ee7cbc96892c18674757503fef798533c8ad4078d280d5f6791d4cd537023  xlib-android-v0.3.1-arm64-v8a.apk
+1afd22d6cd28abe437867930164b15b2b2cf968c0396075a68b0bd4aa569aef2  xlib-android-v0.3.1-armeabi-v7a.apk
+45b462c3537e4acd129e9597f5834687add97cd08f62f7e4c5ff6dacbeb49de9  xlib-kindle-v0.3.1-arm64-v8a.apk
+15848364f8bdce78f6d6eb0c00545616515c63bfad911b3782c00a76d35b8c92  xlib-kindle-v0.3.1-armeabi-v7a.apk

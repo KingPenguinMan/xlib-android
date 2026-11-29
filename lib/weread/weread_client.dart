@@ -92,8 +92,11 @@ class _Res {
 class WereadClient {
   WereadClient({WereadSessionStore? store, HttpClient? http})
     : _store = store ?? NativeWereadSessionStore(),
-      _client = http ?? (HttpClient()..connectionTimeout = const Duration(seconds: 15));
+      _client =
+          http ??
+          (HttpClient()..connectionTimeout = const Duration(seconds: 15));
 
+  static const maxResponseBytes = 32 * 1024 * 1024;
   static const baseUrl = 'https://i.weread.qq.com';
   static const _userAgent =
       'WeRead/2.1.2 WRBrand/Onyx wr_eink Dalvik/2.1.0 (Linux; U; Android 11; BOOX Build/onyx)';
@@ -179,9 +182,7 @@ class WereadClient {
     final refresh = field('refreshToken');
     final deviceId = field('deviceId');
     if (vid.isEmpty || access.isEmpty || refresh.isEmpty) {
-      throw const WereadException(
-        '连接信息缺少 vid / accessToken / refreshToken',
-      );
+      throw const WereadException('连接信息缺少 vid / accessToken / refreshToken');
     }
     final candidate = _Session(vid, access, refresh, deviceId);
     final previous = _session;
@@ -294,18 +295,18 @@ class WereadClient {
         request.add(raw);
       }
       final response = await request.close().timeout(receive);
-      final bytes = <int>[];
+      final bytes = BytesBuilder(copy: false);
       await for (final part in response.timeout(
         deadline.difference(DateTime.now()),
       )) {
-        bytes.addAll(part);
-        if (bytes.length > 4 * 1024 * 1024) {
-          throw const WereadException('微信读书返回的数据过大');
+        if (bytes.length + part.length > maxResponseBytes) {
+          throw const WereadException('微信读书返回的数据超过 32 MB，请稍后重试');
         }
+        bytes.add(part);
       }
       return _Res(
         response.statusCode,
-        utf8.decode(bytes, allowMalformed: true),
+        utf8.decode(bytes.takeBytes(), allowMalformed: true),
       );
     } on TimeoutException {
       throw const WereadException('连接微信读书超时，请检查网络后重试');
@@ -323,9 +324,6 @@ class WereadClient {
     String operation, {
     bool allowHttpError = false,
   }) {
-    if (res.body.length > 1024 * 1024) {
-      throw WereadException('$operation 返回的数据过大（HTTP ${res.status}）');
-    }
     Object? decoded;
     try {
       decoded = jsonDecode(res.body);
@@ -575,10 +573,7 @@ class WereadClient {
         refresh is! String ||
         refresh.isEmpty) {
       await disconnect();
-      throw const WereadException(
-        '微信读书登录已失效，请重新扫码',
-        needsConnect: true,
-      );
+      throw const WereadException('微信读书登录已失效，请重新扫码', needsConnect: true);
     }
     final updated = _Session(vid, access, refresh, current.deviceId);
     await _store.write(updated.encode());
@@ -602,9 +597,8 @@ class WereadClient {
     if (!path.startsWith('/') || path.startsWith('//')) {
       throw ArgumentError.value(path, 'path');
     }
-    final uri = Uri.parse('$baseUrl$path').replace(
-      queryParameters: query?.map((k, v) => MapEntry(k, '$v')),
-    );
+    final uri = Uri.parse('$baseUrl$path')
+        .replace(queryParameters: query?.map((k, v) => MapEntry(k, '$v')));
     for (var attempt = 0; attempt < 2; attempt++) {
       cancel?.throwIfCancelled();
       final token = _session!;
@@ -629,8 +623,7 @@ class WereadClient {
         );
       }
       final expired =
-          response.status == 401 ||
-          _decodedErrorCode(response) == -2012;
+          response.status == 401 || _decodedErrorCode(response) == -2012;
       if (expired && attempt == 0) {
         try {
           await _refresh();
@@ -654,17 +647,12 @@ class WereadClient {
       }
       if (response.status >= 400 || (errorCode != null && errorCode != 0)) {
         if (response.status == 401 || errorCode == -2012) {
-          throw const WereadException(
-            '微信读书登录已失效，请重新扫码',
-            needsConnect: true,
-          );
+          throw const WereadException('微信读书登录已失效，请重新扫码', needsConnect: true);
         }
         throw WereadException(
           '$path 调用失败（HTTP ${response.status}，代码 ${errorCode ?? '未知'}）',
           outcomeUnknown:
-              method == 'POST' &&
-              !replayable &&
-              response.status >= 500,
+              method == 'POST' && !replayable && response.status >= 500,
         );
       }
       return data;
@@ -686,6 +674,5 @@ class WereadClient {
     }
   }
 
-  String _sha256(String value) =>
-      sha256.convert(utf8.encode(value)).toString();
+  String _sha256(String value) => sha256.convert(utf8.encode(value)).toString();
 }

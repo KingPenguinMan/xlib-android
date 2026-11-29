@@ -26,9 +26,9 @@ if 'EnableImpeller' not in s:
 PY
 
 flutter build apk --release --target-platform android-arm64 --dart-define=EINK=true
-cp build/app/outputs/flutter-apk/app-release.apk ../dist/xlib-kindle-v0.3.0-arm64-v8a.apk
+cp build/app/outputs/flutter-apk/app-release.apk ../dist/xlib-kindle-v0.3.1-arm64-v8a.apk
 
 flutter build apk --release --target-platform android-arm --dart-define=EINK=true
-cp build/app/outputs/flutter-apk/app-release.apk ../dist/xlib-kindle-v0.3.0-armeabi-v7a.apk
+cp build/app/outputs/flutter-apk/app-release.apk ../dist/xlib-kindle-v0.3.1-armeabi-v7a.apk
 
 echo "墨水屏版构建完成，Manifest 将自动还原"

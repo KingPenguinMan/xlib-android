@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'api.dart';
 import 'controller.dart';
@@ -496,125 +497,265 @@ class _LoginSheetState extends State<LoginSheet> {
   );
 }
 
-Future<void> showRoutes(BuildContext context, ReaderController c) =>
-    showModalBottomSheet<void>(
+Future<bool> _routeConfirmation(
+  BuildContext context,
+  String title,
+  Widget content,
+  String action,
+) async =>
+    await showDialog<bool>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (context) => FractionallySizedBox(
-        heightFactor: .9,
-        child: AnimatedBuilder(
-          animation: c,
-          builder: (context, _) => Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 0, 16, 16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '选择连接线路',
-                            style: Theme.of(context).textTheme.headlineSmall,
+      builder: (dialog) => AlertDialog(
+        title: Text(title),
+        content: content,
+        scrollable: true,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+Future<void> _migrateRoutes(
+  BuildContext context,
+  ReaderController c,
+  String action,
+) async {
+  final accountId = c.session?.userId;
+  if (accountId == null) throw const ApiException('请先登录，再迁移账号线路');
+  if (action == 'export') {
+    final payload = c.routeTransferCode();
+    await Clipboard.setData(ClipboardData(text: payload));
+    c.say('线路迁移码已复制，可发送到新设备');
+    return;
+  }
+  if (action == 'backup') {
+    if (c.api.customOrigins.isEmpty) throw const ApiException('当前没有可备份的自定义线路');
+    final ok = await _routeConfirmation(
+      context,
+      '备份线路到账号',
+      Text(
+        '将 ${c.api.customOrigins.length} 条自定义线路的地址保存为这个账号的私有书单。换设备后，登录同一账号，选择「从账号恢复」。',
+      ),
+      '备份',
+    );
+    if (!ok || !context.mounted || c.session?.userId != accountId) return;
+    await c.backupCustomRoutes();
+    c.say('线路已备份到账号');
+    return;
+  }
+  final List<String> origins;
+  if (action == 'import') {
+    final data = await Clipboard.getData('text/plain');
+    if (data?.text?.trim().isEmpty ?? true)
+      throw const ApiException('请先复制旧设备生成的线路迁移码');
+    origins = c.decodeRouteBackup(data!.text!);
+  } else {
+    origins = await c.fetchRouteBackup();
+  }
+  if (!context.mounted || c.session?.userId != accountId) return;
+  final added = origins.where((o) => !c.api.customOrigins.contains(o)).toList();
+  if (added.isEmpty) {
+    c.say('备份中的线路已全部保存在本机');
+    return;
+  }
+  final ok = await _routeConfirmation(
+    context,
+    '恢复 ${added.length} 条线路',
+    Text('以下线路将加入本机，已有线路会保留。仅恢复你信任的地址，连接时会使用账号凭据。\n\n${added.join('\n')}'),
+    '合并到本机',
+  );
+  if (!ok || !context.mounted) return;
+  final count = await c.importCustomRoutes(added, accountId);
+  c.say('已恢复 $count 条自定义线路');
+}
+
+Future<void> showRoutes(
+  BuildContext context,
+  ReaderController c,
+) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (context) => FractionallySizedBox(
+    heightFactor: .9,
+    child: AnimatedBuilder(
+      animation: c,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 16, 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '选择连接线路',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        c.probing
+                            ? '正在逐条检查可用性…'
+                            : '${c.healthyCount} 条可用 · 以当前网络实测为准',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '添加线路',
+                  icon: const Icon(Icons.add_rounded),
+                  onPressed: () async {
+                    var input = '';
+                    final value = await showDialog<String>(
+                      context: context,
+                      builder: (dialog) => AlertDialog(
+                        title: const Text('添加自定义线路'),
+                        content: TextField(
+                          autofocus: true,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                            labelText: 'HTTPS 域名',
+                            hintText: 'https://example.org',
+                            helperText: '仅添加你信任的站点，使用时会发送账户凭据。',
+                            helperMaxLines: 2,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            c.probing
-                                ? '正在逐条检查可用性…'
-                                : '${c.healthyCount} 条可用 · 以当前网络实测为准',
-                            style: Theme.of(context).textTheme.bodySmall,
+                          onChanged: (value) => input = value,
+                          onSubmitted: (value) => Navigator.pop(dialog, value),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialog),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dialog, input),
+                            child: const Text('添加并检测'),
                           ),
                         ],
                       ),
-                    ),
-                    IconButton(
-                      tooltip: '重新检测',
-                      onPressed: c.probing ? null : () => c.probeRoutes(),
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
+                    );
+                    if (value != null && context.mounted)
+                      await guarded(context, () => c.addRoute(value));
+                  },
+                ),
+                PopupMenuButton<String>(
+                  tooltip: '迁移线路',
+                  icon: const Icon(Icons.import_export),
+                  enabled: !c.migratingRoutes,
+                  onSelected: (action) => guarded(
+                    context,
+                    () => _migrateRoutes(context, c, action),
+                  ),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'backup', child: Text('备份到账号')),
+                    PopupMenuItem(value: 'restore', child: Text('从账号恢复')),
+                    PopupMenuDivider(),
+                    PopupMenuItem(value: 'export', child: Text('复制线路迁移码')),
+                    PopupMenuItem(value: 'import', child: Text('从剪贴板导入')),
                   ],
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: SegmentedButton<bool>(
-                  expandedInsets: EdgeInsets.zero,
-                  segments: const [
-                    ButtonSegment(
-                      value: true,
-                      label: Text('自动选择'),
-                      icon: Icon(Icons.auto_awesome_outlined),
-                    ),
-                    ButtonSegment(
-                      value: false,
-                      label: Text('手动选择'),
-                      icon: Icon(Icons.touch_app_outlined),
-                    ),
-                  ],
-                  selected: {c.automatic},
-                  onSelectionChanged: (value) =>
-                      guarded(context, () => c.setAutomatic(value.first)),
+                IconButton(
+                  tooltip: '重新检测',
+                  onPressed: c.probing ? null : () => c.probeRoutes(),
+                  icon: const Icon(Icons.refresh_rounded),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  c.automatic
-                      ? '优先选择响应较快的可用线路，读取失败时自动尝试其他可用线路。'
-                      : '点击下方线路固定使用。手动模式不会自行切换线路。',
-                  style: Theme.of(context).textTheme.bodySmall,
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: SegmentedButton<bool>(
+              expandedInsets: EdgeInsets.zero,
+              segments: const [
+                ButtonSegment(
+                  value: true,
+                  label: Text('自动选择'),
+                  icon: Icon(Icons.auto_awesome_outlined),
                 ),
-              ),
-              if (c.probing) const LinearProgressIndicator(minHeight: 2),
-              Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                  itemCount: c.routes.length,
-                  separatorBuilder: (_, index) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final r = c.routes[index];
-                    final chosen = c.activeOrigin == r.effectiveOrigin;
-                    final color = r.usable
-                        ? Theme.of(context).colorScheme.primary
-                        : r.status == RouteStatus.failed ||
-                              r.status == RouteStatus.blocked ||
-                              r.status == RouteStatus.timeout
-                        ? Theme.of(context).colorScheme.error
-                        : Theme.of(context).colorScheme.outline;
-                    return Card(
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 7,
-                        ),
-                        leading: r.status == RouteStatus.testing
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Icon(
-                                r.usable
-                                    ? Icons.check_circle_outline
-                                    : Icons.language_rounded,
-                                color: color,
-                              ),
-                        title: Text(
-                          r.usable ? Uri.parse(r.effectiveOrigin).host : r.host,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          r.detail,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: color),
-                        ),
-                        trailing: Column(
+                ButtonSegment(
+                  value: false,
+                  label: Text('手动选择'),
+                  icon: Icon(Icons.touch_app_outlined),
+                ),
+              ],
+              selected: {c.automatic},
+              onSelectionChanged: (value) =>
+                  guarded(context, () => c.setAutomatic(value.first)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              c.automatic
+                  ? '优先选择响应较快的可用线路，读取失败时自动尝试其他可用线路。'
+                  : '点击下方线路固定使用。手动模式不会自行切换线路。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          if (c.probing) const LinearProgressIndicator(minHeight: 2),
+          Expanded(
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              itemCount: c.routes.length,
+              separatorBuilder: (_, index) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final r = c.routes[index];
+                final chosen = c.activeOrigin == r.effectiveOrigin;
+                final color = r.usable
+                    ? Theme.of(context).colorScheme.primary
+                    : r.status == RouteStatus.failed ||
+                          r.status == RouteStatus.blocked ||
+                          r.status == RouteStatus.timeout
+                    ? Theme.of(context).colorScheme.error
+                    : Theme.of(context).colorScheme.outline;
+                return Card(
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 7,
+                    ),
+                    leading: r.status == RouteStatus.testing
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            r.usable
+                                ? Icons.check_circle_outline
+                                : Icons.language_rounded,
+                            color: color,
+                          ),
+                    title: Text(
+                      Uri.parse(
+                        c.api.customOrigins.contains(r.origin)
+                            ? r.origin
+                            : (r.usable ? r.effectiveOrigin : r.origin),
+                      ).authority,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      r.detail,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: color),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             if (chosen) Icon(Icons.check_rounded, color: color),
@@ -625,22 +766,40 @@ Future<void> showRoutes(BuildContext context, ReaderController c) =>
                               ),
                           ],
                         ),
-                        onTap: r.status == RouteStatus.testing
-                            ? null
-                            : () => guarded(context, () async {
-                                await c.selectRoute(r);
-                                if (context.mounted) Navigator.pop(context);
-                              }),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+                        if (c.api.customOrigins.contains(r.origin))
+                          IconButton(
+                            tooltip: '删除自定义线路',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: c.probing
+                                ? null
+                                : () => guarded(context, () async {
+                                    final ok = await _routeConfirmation(
+                                      context,
+                                      '删除本机线路',
+                                      Text('从此设备移除 ${r.origin}？'),
+                                      '删除',
+                                    );
+                                    if (ok) await c.deleteCustomRoute(r.origin);
+                                  }),
+                          ),
+                      ],
+                    ),
+                    onTap: r.status == RouteStatus.testing
+                        ? null
+                        : () => guarded(context, () async {
+                            await c.selectRoute(r);
+                            if (context.mounted) Navigator.pop(context);
+                          }),
+                  ),
+                );
+              },
+            ),
           ),
-        ),
+        ],
       ),
-    );
+    ),
+  ),
+);
 
 /// 列表下滑后浮现的「搜索 + 回到顶部」按钮组。
 ///

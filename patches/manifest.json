@@ -7,8 +7,8 @@
       "description": "新增一款适合屏幕阅读的楷体，安装后在外观里选择并下载即可使用。",
       "kind": "font",
       "url": "https://raw.githubusercontent.com/KingPenguinMan/xlib-android/main/patches/0.3.2/font-patch-test-202612.json",
-      "sha256": "c2fb0ffbfdb5a07b7905af6b1c1fe0030f8c1dc4f422039945548362772ce285",
-      "size": 462,
+      "sha256": "6cb6f5e3895ba1271b1feaa04367b04092f70c6a49836c95c4dbb020ce04e91c",
+      "size": 448,
       "minVersion": "0.3.2"
     }
   ]

@@ -39,6 +39,7 @@ class MainActivity : FlutterActivity() {
         private const val PICK_DIRECTORY = 1441
         private const val REQUEST_STORAGE_PERMISSION = 1442
         private const val PICK_BOOK_FILE = 1443
+        private const val PICK_FONT_FILE = 1444
         private const val WEREAD_KEY_ALIAS = "bookisle_weread_session"
     }
     private data class PendingDownload(
@@ -53,6 +54,7 @@ class MainActivity : FlutterActivity() {
     private var storagePermissionRequestInFlight = false
     private var pendingDirectory: MethodChannel.Result? = null
     private var pendingBookFile: MethodChannel.Result? = null
+    private var pendingFontFile: MethodChannel.Result? = null
 
     override fun onCreate(state: Bundle?) { super.onCreate(state); prefs = getSharedPreferences("bookisle", MODE_PRIVATE); loadRecords() }
     override fun configureFlutterEngine(engine: FlutterEngine) {
@@ -105,7 +107,35 @@ class MainActivity : FlutterActivity() {
                 "readWereadSession" -> result.success(readWereadSession())
                 "writeWereadSession" -> { writeWereadSession(call.arguments as? String ?: ""); result.success(null) }
                 "deleteWereadSession" -> { prefs.edit().remove("wereadSession").apply(); result.success(null) }
+                "fontDir" -> result.success(File(filesDir, "fonts").apply { mkdirs() }.absolutePath)
+                "filesDir" -> result.success(filesDir.absolutePath)
+                "httpGet" -> {
+                    val url = call.arguments as? String ?: ""
+                    executor.execute {
+                        try {
+                            val conn = URL(url).openConnection() as HttpURLConnection
+                            conn.connectTimeout = 7000
+                            conn.readTimeout = 10000
+                            conn.setRequestProperty("User-Agent", "xlib-android")
+                            conn.instanceFollowRedirects = true
+                            val code = conn.responseCode
+                            android.util.Log.e("httpGet", "url=$url code=$code")
+                            if (code == 200) {
+                                val bytes = conn.inputStream.readBytes()
+                                android.util.Log.e("httpGet", "ok len=${bytes.size}")
+                                result.success(bytes)
+                            } else {
+                                result.success(null)
+                            }
+                            conn.disconnect()
+                        } catch (e: Exception) {
+                            android.util.Log.e("httpGet", "fail url=$url : ${e.javaClass.simpleName} ${e.message}")
+                            result.success(null)
+                        }
+                    }
+                }
                 "pickBookFile" -> pickBookFile(result)
+                "pickFontFile" -> pickFontFile(result)
                 else -> result.notImplemented()
             }
         }
@@ -168,7 +198,7 @@ class MainActivity : FlutterActivity() {
         ?: "Download/Books"
     private fun directoryUri(): Uri? = prefs.getString("directory", null)?.let { Uri.parse(it) }
     private fun chooseDirectory(result: MethodChannel.Result) { pendingDirectory = result; startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) }, PICK_DIRECTORY) }
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) { super.onActivityResult(requestCode, resultCode, data); if (requestCode == PICK_BOOK_FILE) { handleBookFile(resultCode, data); return }; if (requestCode != PICK_DIRECTORY) return; val callback = pendingDirectory; pendingDirectory = null; if (resultCode != Activity.RESULT_OK || data?.data == null) { callback?.success(null); return }; val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) } catch (_: Exception) {}; val label = queryTreeName(uri) ?: "自定义下载目录"; prefs.edit().putString("directory", uri.toString()).putString("directoryLabel", label).apply(); callback?.success(mapOf("uri" to uri.toString(), "label" to label)) }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) { super.onActivityResult(requestCode, resultCode, data); if (requestCode == PICK_BOOK_FILE) { handleBookFile(resultCode, data); return }; if (requestCode == PICK_FONT_FILE) { handleFontFile(resultCode, data); return }; if (requestCode != PICK_DIRECTORY) return; val callback = pendingDirectory; pendingDirectory = null; if (resultCode != Activity.RESULT_OK || data?.data == null) { callback?.success(null); return }; val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) } catch (_: Exception) {}; val label = queryTreeName(uri) ?: "自定义下载目录"; prefs.edit().putString("directory", uri.toString()).putString("directoryLabel", label).apply(); callback?.success(mapOf("uri" to uri.toString(), "label" to label)) }
     private fun queryTreeName(uri: Uri): String? = try { contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } } catch (_: Exception) { null }
     private fun startDownload(args: Map<*, *>, result: MethodChannel.Result) {
         val bookJson = JSONObject(args["book"] as? String ?: "{}")
@@ -485,6 +515,35 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread { callback?.success(mapOf("path" to target.absolutePath, "name" to name, "size" to target.length())) }
             } catch (e: Exception) {
                 runOnUiThread { callback?.error("PICK_FAILED", e.message ?: "读取文件失败", null) }
+            }
+        }
+    }
+    private fun pickFontFile(result: MethodChannel.Result) {
+        pendingFontFile = result
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // 各家文件管理器对字体的 MIME 标注不统一（常见 application/octet-stream），
+            // 这里放开为 */*，由 Dart 侧按扩展名与文件头校验。
+            type = "*/*"
+        }, PICK_FONT_FILE)
+    }
+    private fun handleFontFile(resultCode: Int, data: Intent?) {
+        val callback = pendingFontFile
+        pendingFontFile = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) { callback?.success(null); return }
+        executor.execute {
+            try {
+                val name = queryOpenableName(uri) ?: "font.ttf"
+                val dir = File(cacheDir, "font-import").apply { mkdirs() }
+                dir.listFiles()?.forEach { it.delete() }
+                val target = File(dir, name.replace(Regex("[/\\\\]"), "_"))
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(target).use { output -> input.copyTo(output, 256 * 1024) }
+                } ?: throw IllegalStateException("无法读取所选文件")
+                runOnUiThread { callback?.success(mapOf("path" to target.absolutePath, "name" to name, "size" to target.length())) }
+            } catch (e: Exception) {
+                runOnUiThread { callback?.error("PICK_FAILED", e.message ?: "读取字体文件失败", null) }
             }
         }
     }

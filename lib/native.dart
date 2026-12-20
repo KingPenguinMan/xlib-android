@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -85,6 +86,19 @@ class NativeBridge {
   Future<String> updateDir() async =>
       await channel.invokeMethod<String>('updateDir') ?? '';
 
+  /// 已下载字体的存放目录（应用私有 files 目录，卸载时清除）。
+  Future<String> fontDir() async =>
+      await channel.invokeMethod<String>('fontDir') ?? '';
+
+  /// 应用私有 files 目录（用于缓存版本记录等）。
+  Future<String> filesDir() async =>
+      await channel.invokeMethod<String>('filesDir') ?? '';
+
+  /// 用系统网络栈（HttpURLConnection）下载字节，规避 Dart HttpClient 对部分站点的 TLS 握手问题。
+  /// 失败返回 null。
+  Future<Uint8List?> httpGetBytes(String url) async =>
+      await channel.invokeMethod<Uint8List>('httpGet', url);
+
   /// 调起系统安装界面。返回 false 表示需要先允许「安装未知应用」。
   Future<bool> installApk(String path) async =>
       await channel.invokeMethod<bool>('installApk', path) ?? false;
@@ -113,16 +127,19 @@ class NativeBridge {
   }
 
   /// 让用户挑一个本地书籍文件，原生侧会先复制到缓存目录再返回路径。
-  Future<BookFile?> pickBookFile() async {
-    final result = await channel.invokeMapMethod<String, dynamic>(
-      'pickBookFile',
-    );
+  Future<BookFile?> pickBookFile() => _pickFile('pickBookFile', 'book.bin');
+
+  /// 让用户挑一个本地字体文件（TTF/OTF），原生侧先复制到缓存目录再返回路径。
+  Future<BookFile?> pickFontFile() => _pickFile('pickFontFile', 'font.ttf');
+
+  Future<BookFile?> _pickFile(String method, String fallbackName) async {
+    final result = await channel.invokeMapMethod<String, dynamic>(method);
     if (result == null) return null;
     final path = result['path'] as String? ?? '';
     if (path.isEmpty) return null;
     return BookFile(
       path: path,
-      name: result['name'] as String? ?? 'book.bin',
+      name: result['name'] as String? ?? fallbackName,
       size: (result['size'] as num?)?.toInt() ?? 0,
     );
   }

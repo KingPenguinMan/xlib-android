@@ -4,13 +4,17 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show FontLoader;
 
 import 'api.dart';
 import 'domain.dart';
+import 'fonts.dart';
 import 'native.dart';
+import 'patch.dart';
 import 'update.dart';
 
 /// 首页的一个分区。
@@ -73,9 +77,16 @@ class ReaderController extends ChangeNotifier {
   String version = '';
   bool hideGroupInvite = false;
   bool downloadBarHidden = false;
-  Alignment downloadHandleAlignment = const Alignment(1, .36);
+  Alignment downloadHandleAlignment = const Alignment(1, .58);
   Future<void> setDownloadHandleAlignment(Alignment alignment) async {
     downloadHandleAlignment = alignment;
+    changed();
+    await persist();
+  }
+
+  /// 把下载悬浮窗复位到右侧靠下，避免挡住页面内容。
+  Future<void> resetDownloadHandleAlignment() async {
+    downloadHandleAlignment = const Alignment(1, .58);
     changed();
     await persist();
   }
@@ -224,11 +235,53 @@ class ReaderController extends ChangeNotifier {
   bool hideUpdatePrompt = false;
   List<AppRelease> releases = [];
   bool releasesLoading = false;
+
+  // ---- 版本补丁（数据补丁：线路域名 / 配色预设）----
+  List<AppPatch> patches = const [];
+  bool patchesLoading = false;
+  String? patchBusy;
+  String patchesError = '';
+
+  /// 已安装补丁：id -> 补丁 JSON 原文（持久化到设置里）。
+  final Map<String, String> installedPatches = {};
+  List<PatchColorPreset> patchColorPresets = const [];
+
+  /// 补丁下发的可用字体（选中后下载）。
+  List<RemoteFont> patchFonts = const [];
+
+  /// 用户自行导入的本地字体（文件位于应用私有字体目录）。
+  List<ImportedFont> importedFonts = [];
   bool updateDownloading = false;
   double updateProgress = 0;
   bool ready = false, probing = false, automatic = true, searching = false;
   bool historyLoading = false, profileLoading = false;
   ThemeMode theme = ThemeMode.system;
+  String fontFamily = 'system';
+  String themeStyle = 'classic';
+
+  /// 自选配色主题的主题色（ARGB 整数）。
+  int accentColor = 0xff435534;
+
+  /// 液态玻璃背景纯色（0 = 不用纯色；非 0 = 纯色 ARGB）。
+  int glassTint = 0;
+
+  /// 液态玻璃背景渐变类型（0 = 默认多色渐变；1/2/3 = 预设渐变）。
+  int glassGradient = 0;
+
+  /// 全局字体缩放（0.85–1.35，界面调节用）。
+  double fontScale = 1.0;
+
+  /// 全局字体宽度（0.85–1.25，通过字距模拟字形的宽窄）。
+  double fontWidth = 1.0;
+
+  /// 全局字重倍率（0.7–1.4，100% 为原设计字重）。
+  double fontWeightScale = 1.0;
+
+  /// 已下载到本机的扩展字体 id（不在 APK 里，选中时下载）。
+  final Set<String> installedRemoteFonts = <String>{};
+  final Set<String> _loadedRemoteFonts = <String>{};
+  String? fontBusy;
+  String fontError = '';
   Session? session;
   String activeOrigin = '',
       directory = 'Download/Books',
@@ -242,9 +295,10 @@ class ReaderController extends ChangeNotifier {
   String notice = '';
   int noticeId = 0, _searchGeneration = 0;
   int selectedTab = 0;
-  List<RouteInfo> routes = knownHosts
-      .map((h) => RouteInfo('https://$h'))
-      .toList();
+  List<RouteInfo> routes = [
+    for (final h in knownHosts) RouteInfo('https://$h'),
+    for (final h in patchHosts) RouteInfo('https://$h'),
+  ];
   List<String> recent = [];
   List<Book> bookmarks = [];
 
@@ -388,6 +442,81 @@ class ReaderController extends ChangeNotifier {
         (t) => t.name == settings['theme'],
         orElse: () => ThemeMode.system,
       );
+      // 先恢复已安装补丁，补丁字体也要参与字体白名单与恢复。
+      final installed = settings['installedPatches'];
+      if (installed is Map) {
+        for (final entry in installed.entries) {
+          if (entry.key is String && entry.value is String) {
+            installedPatches[entry.key as String] = entry.value as String;
+          }
+        }
+      }
+      _applyPatchEffects();
+      // 恢复用户导入的本地字体元数据（文件在字体目录里，后续统一校验）。
+      final imported = settings['importedFonts'];
+      if (imported is List) {
+        importedFonts = imported
+            .map(ImportedFont.fromJson)
+            .whereType<ImportedFont>()
+            .toList();
+      }
+      final fontFamilies = {
+        'system',
+        'sans-serif',
+        'serif',
+        kBuiltinRecommendedFontId,
+        for (final font in kRemoteFonts) font.id,
+        for (final font in patchFonts) font.id,
+        for (final font in importedFonts) font.id,
+      };
+      final savedFontFamily = textValue(settings['fontFamily']);
+      fontFamily = fontFamilies.contains(savedFontFamily)
+          ? savedFontFamily
+          : 'system';
+      final savedScale = double.tryParse('${settings['fontScale'] ?? ''}');
+      fontScale =
+          (savedScale != null && savedScale >= .85 && savedScale <= 1.35)
+          ? savedScale
+          : 1.0;
+      final savedWidth = double.tryParse('${settings['fontWidth'] ?? ''}');
+      fontWidth =
+          (savedWidth != null && savedWidth >= .85 && savedWidth <= 1.25)
+          ? savedWidth
+          : 1.0;
+      final savedWeight = double.tryParse(
+        '${settings['fontWeightScale'] ?? ''}',
+      );
+      fontWeightScale =
+          (savedWeight != null && savedWeight >= .7 && savedWeight <= 1.4)
+          ? savedWeight
+          : 1.0;
+      await _restoreRemoteFonts();
+      const themeStyles = {'classic', 'glass', 'eink', 'custom'};
+      // 旧版「只是换颜色」的主题：合并进自选配色，并沿用它们原来的主色。
+      const legacyThemeSeeds = <String, int>{
+        'modern': 0xff56699e,
+        'qq': 0xff7a5af8,
+        'cute': 0xffe386a8,
+        'lavender': 0xff8063a9,
+        'mint': 0xff07c160,
+        'business': 0xff8a6a34,
+      };
+      final savedThemeStyle = textValue(settings['themeStyle']);
+      final savedAccent = int.tryParse('${settings['accentColor'] ?? ''}') ?? 0;
+      if (themeStyles.contains(savedThemeStyle)) {
+        themeStyle = savedThemeStyle;
+      } else if (legacyThemeSeeds.containsKey(savedThemeStyle)) {
+        themeStyle = 'custom';
+      } else {
+        themeStyle = 'classic';
+      }
+      accentColor = savedAccent != 0
+          ? savedAccent
+          : themeStyle == 'custom'
+          ? (legacyThemeSeeds[savedThemeStyle] ?? 0xff435534)
+          : 0xff435534;
+      glassTint = int.tryParse('${settings['glassTint'] ?? ''}') ?? 0;
+      glassGradient = int.tryParse('${settings['glassGradient'] ?? ''}') ?? 0;
       recent = (settings['recent'] as List? ?? [])
           .map(textValue)
           .take(10)
@@ -425,6 +554,8 @@ class ReaderController extends ChangeNotifier {
         _historyCache = Map<String, dynamic>.from(cached);
         _restoreHistoryCache();
       }
+      // 先恢复缓存的版本记录，进历史版本页立即可见，再由网络刷新。
+      if (releases.isEmpty) releases = await loadCachedReleases();
       await refreshDownloads();
     } catch (_) {
       say('部分本地信息无法恢复，请重新登录或选择下载目录');
@@ -454,6 +585,16 @@ class ReaderController extends ChangeNotifier {
     'automatic': automatic,
     'origin': activeOrigin,
     'theme': theme.name,
+    'themeStyle': themeStyle,
+    'accentColor': accentColor,
+    'glassTint': glassTint,
+    'glassGradient': glassGradient,
+    'installedPatches': installedPatches,
+    'importedFonts': importedFonts.map((f) => f.toJson()).toList(),
+    'fontFamily': fontFamily,
+    'fontScale': fontScale,
+    'fontWidth': fontWidth,
+    'fontWeightScale': fontWeightScale,
     'recent': recent,
     'bookmarks': bookmarks.map((b) => b.toJson()).toList(),
     'hiddenHistory': _hiddenHistory.map((k, v) => MapEntry(k, v.toList())),
@@ -466,6 +607,296 @@ class ReaderController extends ChangeNotifier {
     theme = value;
     changed();
     await persist();
+  }
+
+  Future<void> setThemeStyle(String value) async {
+    if (!{'classic', 'glass', 'eink', 'custom'}.contains(value)) return;
+    themeStyle = value;
+    changed();
+    await persist();
+  }
+
+  /// 选择自选配色的主题色（会同时切到「自选配色」风格）。
+  Future<void> setAccentColor(int value) async {
+    accentColor = value;
+    themeStyle = 'custom';
+    changed();
+    await persist();
+  }
+
+  /// 选择纯色背景（不改变主题风格）。传入 0 表示切回渐变。
+  Future<void> setGlassTint(int value) async {
+    glassTint = value;
+    if (value != 0) glassGradient = 0;
+    changed();
+    await persist();
+  }
+
+  /// 选择渐变背景（0 = 默认，1/2/3 = 预设渐变）。
+  Future<void> setGlassGradient(int value) async {
+    glassGradient = value;
+    if (value != 0) glassTint = 0;
+    changed();
+    await persist();
+  }
+
+  Future<void> setFontFamily(String value) async {
+    if (!{
+      'system',
+      'sans-serif',
+      'serif',
+      kBuiltinRecommendedFontId,
+      for (final font in kRemoteFonts) font.id,
+      for (final font in patchFonts) font.id,
+      for (final font in importedFonts) font.id,
+    }.contains(value)) {
+      return;
+    }
+    fontFamily = value;
+    changed();
+    await persist();
+  }
+
+  /// 调节全局字体大小（0.85–1.35 倍；拖动时即时生效，松手再持久化）。
+  void setFontScale(double value) {
+    final next = value.clamp(.85, 1.35).toDouble();
+    if ((next - fontScale).abs() < .001) return;
+    fontScale = next;
+    changed();
+  }
+
+  /// 调节全局字体宽度（0.85–1.25 倍；拖动时即时生效，松手再持久化）。
+  void setFontWidth(double value) {
+    final next = value.clamp(.85, 1.25).toDouble();
+    if ((next - fontWidth).abs() < .001) return;
+    fontWidth = next;
+    changed();
+  }
+
+  /// 调节全局字重（0.7–1.4 倍；拖动时即时生效，松手再持久化）。
+  void setFontWeightScale(double value) {
+    final next = value.clamp(.7, 1.4).toDouble();
+    if ((next - fontWeightScale).abs() < .001) return;
+    fontWeightScale = next;
+    changed();
+  }
+
+  /// 选择字体：内置/系统直接切；下载字体缺失时先下载并注册。
+  /// 在导入字体、补丁字体与内置远程字体里找字体。
+  RemoteFont? _findRemoteFont(String id) {
+    for (final font in allRemoteFonts) {
+      if (font.id == id) return font;
+    }
+    return null;
+  }
+
+  /// 所有可选字体：内置 + 补丁下发 + 用户导入。
+  List<RemoteFont> get allRemoteFonts => [
+    ...kRemoteFonts,
+    ...patchFonts,
+    for (final f in importedFonts)
+      RemoteFont(
+        id: f.id,
+        title: f.title,
+        description: '本地导入',
+        urls: const [],
+        sizeBytes: 0,
+        license: '本地导入',
+      ),
+  ];
+
+  Future<void> selectFontFamily(String value) async {
+    final remote = _findRemoteFont(value);
+    if (remote == null) {
+      await setFontFamily(value);
+      return;
+    }
+    fontError = '';
+    try {
+      if (!await _fontFileExists(remote.id)) {
+        installedRemoteFonts.remove(remote.id);
+        _loadedRemoteFonts.remove(remote.id);
+        // 用户导入的字体不能联网下载，文件丢失时提示重新导入。
+        if (remote.urls.isEmpty) {
+          throw const ApiException('本地字体文件已丢失，请移除后重新导入');
+        }
+        fontBusy = remote.id;
+        changed();
+        final bytes = await fetchFontBytes(remote.urls);
+        if (bytes == null || bytes.isEmpty) {
+          throw const ApiException('字体下载失败，请检查网络后重试');
+        }
+        // 补丁字体带 sha256 时强制校验，防止下载内容被篡改。
+        if (remote.sha256.isNotEmpty &&
+            sha256.convert(bytes).toString() != remote.sha256) {
+          throw const ApiException('字体校验未通过，已停止安装');
+        }
+        final dir = await native.fontDir();
+        if (dir.isEmpty) throw const ApiException('没有可用的字体缓存目录');
+        final folder = Directory(dir);
+        if (!await folder.exists()) await folder.create(recursive: true);
+        await File('${folder.path}/${remote.id}.ttf')
+            .writeAsBytes(bytes, flush: true);
+        installedRemoteFonts.add(remote.id);
+      }
+      await _loadRemoteFont(remote);
+    } catch (e) {
+      fontBusy = null;
+      fontError = e is ApiException ? e.message : '字体下载失败，请稍后再试';
+      changed();
+      say(fontError);
+      return;
+    }
+    fontBusy = null;
+    await setFontFamily(value);
+  }
+
+  /// 删除已下载字体；如果正在用它就切回系统默认。
+  Future<void> removeRemoteFont(String id) async {
+    final remote = _findRemoteFont(id);
+    if (remote == null) return;
+    try {
+      final dir = await native.fontDir();
+      if (dir.isNotEmpty) {
+        final file = File('$dir/${remote.id}.ttf');
+        if (await file.exists()) await file.delete();
+      }
+    } catch (_) {}
+    installedRemoteFonts.remove(id);
+    _loadedRemoteFonts.remove(id);
+    final before = importedFonts.length;
+    importedFonts.removeWhere((f) => f.id == id);
+    final removedImported = importedFonts.length != before;
+    if (fontFamily == id) {
+      fontFamily = 'system';
+      await persist();
+    } else if (removedImported) {
+      await persist();
+    }
+    changed();
+  }
+
+  /// 导入本地字体文件（TTF / OTF），复制到应用私有字体目录后立即可选。
+  Future<void> importFont() async {
+    fontError = '';
+    try {
+      final picked = await native.pickFontFile();
+      if (picked == null) return;
+      final lower = picked.name.toLowerCase();
+      if (!lower.endsWith('.ttf') &&
+          !lower.endsWith('.otf') &&
+          !lower.endsWith('.ttc')) {
+        throw const ApiException('仅支持 TTF / OTF / TTC 格式的字体文件');
+      }
+      var bytes = await File(picked.path).readAsBytes();
+      if (bytes.isEmpty) throw const ApiException('字体文件为空');
+      if (bytes.length > 40 * 1024 * 1024) {
+        throw const ApiException('字体文件过大（最大 40MB）');
+      }
+      if (!_looksLikeFont(bytes)) {
+        throw const ApiException('不是有效的字体文件，请确认选择了正确的字体文件');
+      }
+      // TTC 是字体集合：取里面的第一个字体转成独立 TTF/OTF 再加载。
+      if (lower.endsWith('.ttc')) {
+        final single = extractFirstFontFromTtc(bytes);
+        if (single == null) {
+          throw const ApiException('这个 TTC 字体集合无法解析，请换其他字体文件');
+        }
+        bytes = single;
+      }
+      final title = picked.name
+          .replaceAll(RegExp(r'\.(ttf|otf|ttc)$', caseSensitive: false), '')
+          .trim();
+      final safeTitle = title.isEmpty ? '本地字体' : title;
+      final dir = await native.fontDir();
+      if (dir.isEmpty) throw const ApiException('没有可用的字体目录');
+      final folder = Directory(dir);
+      if (!await folder.exists()) await folder.create(recursive: true);
+      // 同名再次导入视为更新，复用同一个 id，避免列表里出现重复项。
+      final existing = importedFonts.where((f) => f.title == safeTitle);
+      final id = existing.isNotEmpty
+          ? existing.first.id
+          : 'Imported_${DateTime.now().millisecondsSinceEpoch}';
+      await File('${folder.path}/$id.ttf').writeAsBytes(bytes, flush: true);
+      if (existing.isEmpty) {
+        importedFonts.add(ImportedFont(id: id, title: safeTitle));
+      }
+      installedRemoteFonts.add(id);
+      _loadedRemoteFonts.remove(id);
+      await persist();
+      final font = _findRemoteFont(id);
+      if (font != null) await _loadRemoteFont(font);
+      await setFontFamily(id);
+    } catch (e) {
+      fontError = e is ApiException ? e.message : '导入字体失败，请重试';
+      changed();
+      say(fontError);
+    }
+  }
+
+  /// 校验文件头：TrueType / OpenType / TTC（Apple 集合字体）常见魔数。
+  bool _looksLikeFont(Uint8List b) {
+    if (b.length < 4) return false;
+    final b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3];
+    // 00 01 00 00 (TrueType)
+    if (b0 == 0 && b1 == 1 && b2 == 0 && b3 == 0) return true;
+    // 'true' / 'typ1'
+    if (b0 == 0x74 && b1 == 0x72 && b2 == 0x75 && b3 == 0x65) return true;
+    // 'OTTO' (OpenType CFF)
+    if (b0 == 0x4F && b1 == 0x54 && b2 == 0x54 && b3 == 0x4F) return true;
+    // 'ttcf' (TrueType Collection)
+    if (b0 == 0x74 && b1 == 0x74 && b2 == 0x63 && b3 == 0x66) return true;
+    return false;
+  }
+
+  Future<void> _restoreRemoteFonts() async {
+    try {
+      final dir = await native.fontDir();
+      final folder = dir.isEmpty ? null : Directory(dir);
+      if (folder != null && await folder.exists()) {
+        for (final font in allRemoteFonts) {
+          if (await File('${folder.path}/${font.id}.ttf').exists()) {
+            installedRemoteFonts.add(font.id);
+          }
+        }
+      }
+      // 导入字体的文件已不存在的，清掉记录，避免列表里留下点不开的项。
+      final missingImported = importedFonts
+          .where((f) => !installedRemoteFonts.contains(f.id))
+          .map((f) => f.id)
+          .toSet();
+      if (missingImported.isNotEmpty) {
+        importedFonts.removeWhere((f) => missingImported.contains(f.id));
+        if (missingImported.contains(fontFamily)) fontFamily = 'system';
+      }
+      final current = _findRemoteFont(fontFamily);
+      if (current != null && installedRemoteFonts.contains(current.id)) {
+        await _loadRemoteFont(current);
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _fontFileExists(String id) async {
+    try {
+      final dir = await native.fontDir();
+      if (dir.isEmpty) return false;
+      return await File('$dir/$id.ttf').exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _loadRemoteFont(RemoteFont font) async {
+    if (_loadedRemoteFonts.contains(font.id)) return;
+    final dir = await native.fontDir();
+    if (dir.isEmpty) return;
+    final file = File('$dir/${font.id}.ttf');
+    if (!await file.exists()) return;
+    final bytes = await file.readAsBytes();
+    final loader = FontLoader(font.id);
+    loader.addFont(Future.value(ByteData.sublistView(bytes)));
+    await loader.load();
+    _loadedRemoteFonts.add(font.id);
   }
 
   void setTab(int tab) {
@@ -623,6 +1054,96 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
+  // ---------------- 版本补丁 ----------------
+
+  /// 重新计算已安装补丁的运行时效果：线路域名 + 配色预设。
+  void _applyPatchEffects() {
+    patchHosts.clear();
+    final presets = <PatchColorPreset>[];
+    final fonts = <RemoteFont>[];
+    for (final body in installedPatches.values) {
+      final effect = parsePatchEffect(body);
+      patchHosts.addAll(effect.addHosts);
+      presets.addAll(effect.presets);
+      fonts.addAll(effect.fonts);
+    }
+    patchColorPresets = presets;
+    patchFonts = fonts;
+  }
+
+  /// 拉取补丁清单，标记手机里缺少/已安装的补丁（历史版本页调用）。
+  Future<void> checkPatches() async {
+    if (patchesLoading) return;
+    patchesLoading = true;
+    patchesError = '';
+    changed();
+    try {
+      final manifest = await fetchPatchManifest();
+      if (manifest == null) {
+        patchesError = '补丁清单暂时无法获取，请稍后再试';
+      } else {
+        patches = manifest.where((p) => p.appliesTo(version)).toList();
+        // 远程已下架的补丁（不在清单里），自动移除并撤销其效果。
+        final manifestIds = manifest.map((p) => p.id).toSet();
+        final removed = installedPatches.keys
+            .where((id) => !manifestIds.contains(id))
+            .toList();
+        if (removed.isNotEmpty) {
+          for (final id in removed) {
+            installedPatches.remove(id);
+          }
+          _applyPatchEffects();
+          await persist();
+        }
+      }
+    } catch (_) {
+      patchesError = '补丁清单解析失败，请稍后再试';
+    } finally {
+      patchesLoading = false;
+      changed();
+    }
+  }
+
+  /// 下载并安装一个补丁：sha256 校验通过才保存和应用。
+  Future<void> installPatch(AppPatch patch) async {
+    if (patchBusy != null) return;
+    patchBusy = patch.id;
+    patchesError = '';
+    changed();
+    try {
+      final body = await fetchPatchBody(patch.url);
+      if (body == null) throw const ApiException('补丁下载失败，请稍后再试');
+      if (patch.sha256.isNotEmpty && sha256Hex(body) != patch.sha256) {
+        throw const ApiException('补丁校验未通过，已停止安装');
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) throw const ApiException('补丁内容格式不正确');
+      installedPatches[patch.id] = body;
+      final effect = parsePatchEffect(body);
+      _applyPatchEffects();
+      await persist();
+      say('已安装补丁：${patch.title}');
+      // 线路类补丁装好后立刻重新检测一次线路，新域名才好马上生效。
+      if (effect.addHosts.isNotEmpty) unawaited(probeRoutes());
+    } on ApiException catch (e) {
+      patchesError = e.message;
+    } catch (_) {
+      patchesError = '补丁安装失败，请稍后再试';
+    } finally {
+      patchBusy = null;
+      changed();
+    }
+  }
+
+  /// 移除已安装的补丁（立即撤销它带来的效果）。
+  Future<void> removePatch(String id) async {
+    if (installedPatches.remove(id) == null) return;
+    _applyPatchEffects();
+    changed();
+    await persist();
+    say('已移除补丁');
+  }
+
   /// 找出比当前安装版本更新的最新 release，找不到返回 null。
   AppRelease? latestUpdate() {
     for (final release in releases) {
@@ -765,8 +1286,19 @@ class ReaderController extends ChangeNotifier {
     probing = true;
     final first = _firstRoute = Completer<void>();
     final previous = activeOrigin;
+    try {
+      final uri = Uri.tryParse(previous);
+      final seed = uri != null && trustedOrigin(uri, api.customOrigins)
+          ? previous
+          : 'https://${knownHosts.first}';
+      await api.refreshDomains(seed);
+    } catch (_) {
+      // Continue with cached built-in and custom routes if discovery fails.
+    }
     final hosts = [
       for (final h in knownHosts) 'https://$h',
+      for (final h in patchHosts) 'https://$h',
+      for (final h in discoveredHosts) 'https://$h',
       ...api.customOrigins,
     ];
     final preferred = previous;
@@ -860,7 +1392,7 @@ class ReaderController extends ChangeNotifier {
       ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
     final candidates = <String>{
       activeOrigin,
-      if (automatic) ...alternatives.map((r) => r.effectiveOrigin),
+      ...alternatives.map((r) => r.effectiveOrigin),
     }.take(3);
     ApiException? last;
     for (final origin in candidates) {
@@ -881,7 +1413,7 @@ class ReaderController extends ChangeNotifier {
           changed();
           rethrow;
         }
-        if (!e.retryable || !automatic) rethrow;
+        if (!e.retryable) rethrow;
         last = e;
       }
     }
@@ -895,7 +1427,7 @@ class ReaderController extends ChangeNotifier {
       ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
     final candidates = <String>{
       activeOrigin,
-      if (automatic) ...alternatives.map((r) => r.effectiveOrigin),
+      ...alternatives.map((r) => r.effectiveOrigin),
     }.take(3);
     ApiException? last;
     for (final origin in candidates) {
@@ -908,7 +1440,7 @@ class ReaderController extends ChangeNotifier {
         }
         return value;
       } on ApiException catch (e) {
-        if (!e.retryable || !automatic) rethrow;
+        if (!e.retryable) rethrow;
         last = e;
       }
     }
@@ -1328,7 +1860,7 @@ class ReaderController extends ChangeNotifier {
   /// 加载社区书单列表 / 搜索（需要登录）。
   Future<void> loadBooklists({
     String query = '',
-    String type = '',
+    String type = 'popular',
     String languages = '',
     int page = 1,
     bool append = false,

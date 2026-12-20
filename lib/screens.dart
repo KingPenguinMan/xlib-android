@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:ui' show FragmentProgram, ImageFilter;
 
 import 'package:flutter/material.dart';
 
 import 'controller.dart';
 import 'domain.dart';
 import 'eink.dart';
+import 'fonts.dart';
 import 'native.dart';
+import 'patch.dart';
 import 'preview_loader.dart';
 import 'author_page.dart';
 import 'tip_page.dart';
@@ -163,7 +166,6 @@ class _SearchScreenState extends State<SearchScreen>
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              fontFamily: 'serif',
               fontSize: 13,
               height: 1.35,
               fontWeight: FontWeight.w600,
@@ -345,7 +347,12 @@ class _SearchScreenState extends State<SearchScreen>
                   ),
                 ),
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 20),
+                  padding: EdgeInsets.fromLTRB(
+                    14,
+                    0,
+                    14,
+                    20 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   sliver: SliverToBoxAdapter(
                     child: LayoutBuilder(
                       builder: (context, constraints) {
@@ -599,7 +606,6 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ],
         ),
-        bottomNavigationBar: DownloadProgressBar(controller: c),
         body: SafeArea(
           child: Stack(
             children: [
@@ -700,7 +706,9 @@ class _SearchPageState extends State<SearchPage> {
                     ),
                     if (c.searchPage!.totalPages > c.searchPage!.page)
                       SliverPadding(
-                        padding: const EdgeInsets.only(bottom: 28),
+                        padding: EdgeInsets.only(
+                          bottom: 28 + MediaQuery.paddingOf(context).bottom,
+                        ),
                         sliver: SliverToBoxAdapter(
                           child: Center(
                             child: OutlinedButton.icon(
@@ -819,7 +827,6 @@ class _SearchPageState extends State<SearchPage> {
                   onTop: _toTop,
                 ),
               ),
-              DownloadEdgeHandle(controller: c),
             ],
           ),
         ),
@@ -882,7 +889,9 @@ class BookAction extends StatelessWidget {
   }
 }
 
-/// 点击展开下载进度，长按可在导航栏上方的内容区移动。
+/// 点击展开下载进度，长按可在内容区拖动。
+///
+/// 收起后只显示一个带进度环的小按钮：下载中是进度环，完成后变成对勾。
 class DownloadEdgeHandle extends StatefulWidget {
   const DownloadEdgeHandle({super.key, required this.controller});
   final ReaderController controller;
@@ -893,6 +902,34 @@ class DownloadEdgeHandle extends StatefulWidget {
 class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
   static const double _size = 48;
   Alignment? _dragAlignment;
+  Offset _dragDelta = Offset.zero;
+  final GlobalKey _lensKey = GlobalKey();
+  Offset? _lensCenterPx;
+
+  @override
+  void initState() {
+    super.initState();
+    // 预加载折射 shader，加载完成后重建启用连续透镜。
+    if (!_lensProgramTried) {
+      unawaited(
+        _ensureLensProgram().then((_) {
+          if (mounted) setState(() {});
+        }),
+      );
+    }
+  }
+
+  void _updateLensCenter() {
+    final ctx = _lensKey.currentContext;
+    if (ctx == null || !mounted) return;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final dpr = MediaQuery.devicePixelRatioOf(ctx);
+    final center = (box.localToGlobal(box.size.center(Offset.zero))) * dpr;
+    if (center != _lensCenterPx) {
+      setState(() => _lensCenterPx = center);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -901,6 +938,142 @@ class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
         (c.downloads.isEmpty && c.resolvingDownloads.isEmpty)) {
       return const SizedBox.shrink();
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateLensCenter());
+    final active = c.downloads.where((d) => d.active).toList();
+    final item = active.isNotEmpty ? active.first : c.downloads.firstOrNull;
+    final resolving = c.resolvingDownloads.isNotEmpty;
+    final progress = resolving ? null : item?.progress;
+    final done = item != null && item.complete && active.isEmpty && !resolving;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    // 液态玻璃主题下悬浮窗做成透明玻璃，不遮挡下方文字。
+    final glass = c.themeStyle == 'glass' && !einkMode;
+    final radius = BorderRadius.circular(16);
+
+    final icon = AnimatedSwitcher(
+      duration: einkMode ? Duration.zero : const Duration(milliseconds: 220),
+      transitionBuilder: (child, anim) => ScaleTransition(
+        scale: anim,
+        child: FadeTransition(opacity: anim, child: child),
+      ),
+      child: done
+          ? Icon(
+              Icons.check_rounded,
+              key: const ValueKey('done'),
+              size: 22,
+              color: colors.primary,
+            )
+          : SizedBox(
+              key: const ValueKey('progress'),
+              width: 30,
+              height: 30,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  CircularProgressIndicator(
+                    value: progress,
+                    strokeWidth: 3,
+                    backgroundColor: colors.primary.withValues(alpha: .16),
+                    color: colors.primary,
+                  ),
+                  Icon(Icons.download_rounded, size: 15, color: colors.primary),
+                ],
+              ),
+            ),
+    );
+
+    Widget handle;
+    if (glass) {
+      // 液态玻璃主题：透明磨砂玻璃球，背景透过玻璃轻微模糊，对勾融入玻璃。
+      final dark = theme.brightness == Brightness.dark;
+      handle = GestureDetector(
+        onTap: () => c.setDownloadBarHidden(false),
+        child: SizedBox(
+          key: _lensKey,
+          width: _size,
+          height: _size,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // 透明玻璃透镜：中心原样、边缘向内折射（shader 连续无接缝）。
+              ClipOval(
+                child: BackdropFilter(
+                  filter: _lensFilter(
+                    _lensCenterPx,
+                    _size * MediaQuery.devicePixelRatioOf(context) / 2,
+                  ),
+                  child: SizedBox(
+                    width: _size,
+                    height: _size,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: colors.surface.withValues(alpha: .05),
+                        border: Border.all(
+                          color: Colors.white.withValues(
+                            alpha: dark ? .18 : .35,
+                          ),
+                          width: 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // 顶部柔和反光，暗示玻璃曲面。
+              Positioned(
+                top: _size * .11,
+                child: Container(
+                  width: _size * .52,
+                  height: _size * .15,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    color: Colors.white.withValues(alpha: dark ? .12 : .22),
+                  ),
+                ),
+              ),
+              // 对勾/进度图标半透明融入玻璃。
+              Center(
+                child: Opacity(
+                  opacity: .9,
+                  child: AnimatedScale(
+                    scale: _dragAlignment != null ? 1.10 : 1.0,
+                    duration: const Duration(milliseconds: 140),
+                    child: icon,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      handle = Material(
+        color: colors.surface,
+        elevation: 5,
+        shadowColor: Colors.black.withValues(alpha: .22),
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: colors.outlineVariant.withValues(alpha: .45)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => c.setDownloadBarHidden(false),
+          child: SizedBox(
+            width: _size,
+            height: _size,
+            child: Center(
+              child: AnimatedScale(
+                scale: _dragAlignment != null ? 1.10 : 1.0,
+                duration: const Duration(milliseconds: 140),
+                child: icon,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final alignment = _dragAlignment ?? c.downloadHandleAlignment;
@@ -913,8 +1086,11 @@ class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
         return Align(
           alignment: alignment,
           child: GestureDetector(
-            onLongPressStart: (_) =>
-                setState(() => _dragAlignment = c.downloadHandleAlignment),
+            // 长按或直接拖动都能移动（青音手感：按住后拖动）。
+            onLongPressStart: (_) {
+              _dragDelta = Offset.zero;
+              setState(() => _dragAlignment = c.downloadHandleAlignment);
+            },
             onLongPressMoveUpdate: (details) {
               final start = c.downloadHandleAlignment;
               final delta = details.offsetFromOrigin;
@@ -934,25 +1110,34 @@ class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
             onLongPressCancel: () {
               if (_dragAlignment != null) setState(() => _dragAlignment = null);
             },
+            onPanStart: (_) {
+              _dragDelta = Offset.zero;
+              setState(() => _dragAlignment = c.downloadHandleAlignment);
+            },
+            onPanUpdate: (details) {
+              _dragDelta += details.delta;
+              final start = c.downloadHandleAlignment;
+              final delta = _dragDelta;
+              setState(
+                () => _dragAlignment = Alignment(
+                  move(start.x, delta.dx, constraints.maxWidth),
+                  move(start.y, delta.dy, constraints.maxHeight),
+                ),
+              );
+            },
+            onPanEnd: (_) {
+              final position = _dragAlignment;
+              setState(() => _dragAlignment = null);
+              if (position != null)
+                unawaited(c.setDownloadHandleAlignment(position));
+            },
+            onPanCancel: () {
+              if (_dragAlignment != null) setState(() => _dragAlignment = null);
+            },
             child: Tooltip(
               message: '展开下载进度',
               triggerMode: TooltipTriggerMode.manual,
-              child: Material(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                shape: const StadiumBorder(),
-                child: InkWell(
-                  customBorder: const StadiumBorder(),
-                  onTap: () => c.setDownloadBarHidden(false),
-                  child: SizedBox.square(
-                    dimension: _size,
-                    child: Icon(
-                      alignment.x < 0
-                          ? Icons.chevron_right
-                          : Icons.chevron_left,
-                    ),
-                  ),
-                ),
-              ),
+              child: handle,
             ),
           ),
         );
@@ -981,58 +1166,89 @@ class DownloadProgressBar extends StatelessWidget {
         : item.status == 'paused'
         ? '下载已暂停'
         : '下载未完成';
-    return SafeArea(
-      top: false,
-      child: Material(
-        elevation: 8,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      resolving ? status : item!.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (!resolving)
-                      Text(
-                        status,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: resolving ? null : item!.progress,
-                    ),
-                  ],
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final glass = c.themeStyle == 'glass' && !einkMode;
+
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  resolving ? status : item!.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              IconButton(
-                tooltip: '收起到屏幕边缘',
-                icon: const Icon(Icons.visibility_off_outlined),
-                onPressed: () => c.setDownloadBarHidden(true),
-              ),
-              TextButton(
-                onPressed: () => showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  useSafeArea: true,
-                  builder: (_) => FractionallySizedBox(
-                    heightFactor: .92,
-                    child: DownloadsScreen(controller: c),
-                  ),
+                if (!resolving) Text(status, style: theme.textTheme.bodySmall),
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: resolving ? null : item!.progress,
                 ),
-                child: const Text('查看'),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: '收起到屏幕边缘',
+            icon: const Icon(Icons.visibility_off_outlined),
+            onPressed: () => c.setDownloadBarHidden(true),
+          ),
+          TextButton(
+            onPressed: () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              useSafeArea: true,
+              builder: (_) => FractionallySizedBox(
+                heightFactor: .92,
+                child: DownloadsScreen(controller: c),
+              ),
+            ),
+            child: const Text('查看'),
+          ),
+        ],
+      ),
+    );
+
+    if (glass) {
+      // 液态玻璃主题：下载条做成一枚悬浮的透明玻璃胶囊，不遮挡下方内容。
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: dark ? .30 : .10),
+                blurRadius: 20,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(22),
+                  color: colors.surface.withValues(alpha: .12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: dark ? .20 : .45),
+                  ),
+                ),
+                child: content,
+              ),
+            ),
+          ),
         ),
-      ),
-    );
+      );
+    }
+    return SafeArea(top: false, child: Material(elevation: 8, child: content));
   }
 }
 
@@ -1364,7 +1580,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                           ? '日期未知'
                                           : '${day.year}年${day.month}月${day.day}日',
                                       style: TextStyle(
-                                        fontFamily: 'serif',
                                         fontSize: 13,
                                         color: Theme.of(context)
                                             .colorScheme
@@ -1471,7 +1686,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       ),
                       if (page.page < page.totalPages)
                         SliverPadding(
-                          padding: const EdgeInsets.only(bottom: 28),
+                          padding: EdgeInsets.only(
+                            bottom: 28 + MediaQuery.paddingOf(context).bottom,
+                          ),
                           sliver: SliverToBoxAdapter(
                             child: Center(
                               child: OutlinedButton.icon(
@@ -1584,15 +1801,30 @@ class _BooklistsScreenState extends State<BooklistsScreen>
             ],
           );
         }
+        final scheme = Theme.of(context).colorScheme;
+        final glass = c.themeStyle == 'glass';
         return Column(
           children: [
-            TabBar(
-              controller: _tabs,
-              tabs: const [
-                Tab(text: '公共书单'),
-                Tab(text: '最喜欢的'),
-                Tab(text: '我的书单'),
-              ],
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: glass
+                    ? scheme.surface.withValues(alpha: .10)
+                    : scheme.surface,
+                border: Border(
+                  bottom: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: .45),
+                    width: .6,
+                  ),
+                ),
+              ),
+              child: TabBar(
+                controller: _tabs,
+                tabs: const [
+                  Tab(text: '公共书单'),
+                  Tab(text: '最喜欢的'),
+                  Tab(text: '我的书单'),
+                ],
+              ),
             ),
             Expanded(
               child: TabBarView(
@@ -1622,7 +1854,7 @@ class _PublicBooklists extends StatefulWidget {
 }
 
 class _PublicBooklistsState extends State<_PublicBooklists> {
-  String _sort = '';
+  String _sort = 'popular';
   String _lang = '';
   final _scroll = ScrollController();
   bool _showTop = false;
@@ -1692,6 +1924,7 @@ class _PublicBooklistsState extends State<_PublicBooklists> {
                 pinned: true,
                 delegate: _PinnedHeader(
                   height: 104,
+                  glass: c.themeStyle == 'glass' && !einkMode,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
                     child: Column(
@@ -1725,10 +1958,10 @@ class _PublicBooklistsState extends State<_PublicBooklists> {
                               value: _sort,
                               hint: '最受欢迎',
                               items: const [
-                                ('', '最受欢迎'),
-                                ('new', '最新'),
-                                ('recent', '最近更新'),
-                                ('best', '最佳匹配'),
+                                ('popular', '最受欢迎'),
+                                ('date_created', '最新'),
+                                ('date_updated', '最近更新'),
+                                ('', '默认排序'),
                               ],
                               onChanged: (value) {
                                 setState(() => _sort = value);
@@ -1809,7 +2042,12 @@ class _PublicBooklistsState extends State<_PublicBooklists> {
                 ),
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      8,
+                      14,
+                      20 + MediaQuery.paddingOf(context).bottom,
+                    ),
                     child: OutlinedButton(
                       onPressed: c.booklistsLoading ? null : _more,
                       child: Text(c.booklistsLoading ? '加载中…' : '显示更多'),
@@ -1873,7 +2111,12 @@ class _BooklistDropdown extends StatelessWidget {
 class _PinnedHeader extends SliverPersistentHeaderDelegate {
   final double height;
   final Widget child;
-  const _PinnedHeader({required this.height, required this.child});
+  final bool glass;
+  const _PinnedHeader({
+    required this.height,
+    required this.child,
+    this.glass = false,
+  });
 
   @override
   double get minExtent => height;
@@ -1887,7 +2130,25 @@ class _PinnedHeader extends SliverPersistentHeaderDelegate {
     bool overlapsContent,
   ) {
     final colors = Theme.of(context).colorScheme;
-    return Material(color: colors.surface, child: child);
+    if (!glass) return Material(color: colors.surface, child: child);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.surface.withValues(alpha: .14),
+            border: Border(
+              bottom: BorderSide(
+                color: Colors.white.withValues(alpha: dark ? .16 : .42),
+                width: .6,
+              ),
+            ),
+          ),
+          child: child,
+        ),
+      ),
+    );
   }
 
   @override
@@ -1944,7 +2205,12 @@ class _FavoriteBooklistsState extends State<_FavoriteBooklists> {
           onRefresh: c.loadFavoriteBooklists,
           child: ListView(
             controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+            padding: EdgeInsets.fromLTRB(
+              14,
+              8,
+              14,
+              20 + MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               if (c.favoriteBooklistsLoading && page == null)
                 const Padding(
@@ -2031,7 +2297,12 @@ class _MyBooklistsState extends State<_MyBooklists> {
           onRefresh: c.loadMyBooklists,
           child: ListView(
             controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+            padding: EdgeInsets.fromLTRB(
+              14,
+              8,
+              14,
+              20 + MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               Row(
                 children: [
@@ -3712,54 +3983,712 @@ Future<void> showDirectory(BuildContext context, ReaderController c) {
   );
 }
 
-Future<void> showTheme(BuildContext context, ReaderController c) {
+/// 字体微调滑块：左侧标注「默认 100%」，右侧显示当前值，点击数值可复位。
+class _TuningSlider extends StatelessWidget {
+  final String label;
+  final double value, min, max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onEnd;
+  const _TuningSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+    required this.onEnd,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final pct = '${(value * 100).round()}%';
+    final isDefault = (value - 1.0).abs() < .001;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(label, style: theme.textTheme.bodySmall),
+              const SizedBox(width: 6),
+              Text(
+                '默认 100%',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              if (!isDefault)
+                GestureDetector(
+                  onTap: () {
+                    onChanged(1.0);
+                    onEnd();
+                  },
+                  child: Text(
+                    pct,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                )
+              else
+                Text(pct, style: theme.textTheme.bodySmall),
+            ],
+          ),
+          Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            label: pct,
+            onChanged: onChanged,
+            onChangeEnd: (_) => onEnd(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 字体选项的显示名。
+/// 在补丁字体与内置远程字体里找字体。
+RemoteFont? _findFont(ReaderController c, String id) {
+  for (final f in c.allRemoteFonts) {
+    if (f.id == id) return f;
+  }
+  return null;
+}
+
+String _fontLabel(ReaderController c, String id) {
+  if (id == kBuiltinRecommendedFontId) return '霞鹜文楷（推荐）';
+  if (id == 'system') return '跟随系统默认';
+  if (id == 'serif') return '宋体风格 · 衬线';
+  final f = _findFont(c, id);
+  if (f != null) {
+    final needDownload =
+        f.urls.isNotEmpty && !c.installedRemoteFonts.contains(id);
+    return '${f.title}${needDownload ? ' · 需下载' : ''}';
+  }
+  return id;
+}
+
+/// 固定高度的字体选择弹窗：从底部固定位置弹出，条目多时上下滚动。
+Future<void> _showFontPicker(BuildContext context, ReaderController c) {
+  final importedIds = {for (final f in c.importedFonts) f.id};
   return showModalBottomSheet<void>(
     context: context,
-    builder: (_) => AnimatedBuilder(
-      animation: c,
-      builder: (context, _) => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    showDragHandle: true,
+    builder: (sheetContext) => SizedBox(
+      height: 400,
+      child: AnimatedBuilder(
+        animation: c,
+        builder: (context, _) => ListView(
           children: [
-            Text('外观', style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 10),
-            RadioListTile<ThemeMode>(
-              value: ThemeMode.system,
-              groupValue: c.theme,
-              onChanged: (v) {
-                if (v != null) c.setTheme(v);
-                Navigator.pop(context);
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.file_upload_outlined, size: 20),
+              title: const Text('导入本地字体'),
+              subtitle: const Text(
+                '支持 TTF / OTF / TTC，仅保存在本机',
+                style: TextStyle(fontSize: 11),
+              ),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                unawaited(c.importFont());
               },
-              title: const Text('跟随系统'),
-              secondary: const Icon(Icons.brightness_auto_rounded),
             ),
-            RadioListTile<ThemeMode>(
-              value: ThemeMode.light,
-              groupValue: c.theme,
-              onChanged: (v) {
-                if (v != null) c.setTheme(v);
-                Navigator.pop(context);
-              },
-              title: const Text('浅色模式'),
-              secondary: const Icon(Icons.light_mode_rounded),
-            ),
-            RadioListTile<ThemeMode>(
-              value: ThemeMode.dark,
-              groupValue: c.theme,
-              onChanged: (v) {
-                if (v != null) c.setTheme(v);
-                Navigator.pop(context);
-              },
-              title: const Text('深色模式'),
-              secondary: const Icon(Icons.dark_mode_rounded),
-            ),
+            const Divider(height: 1),
+            _fontTile(context, c, kBuiltinRecommendedFontId),
+            _fontTile(context, c, 'system'),
+            _fontTile(context, c, 'serif'),
+            for (final f in c.allRemoteFonts)
+              _fontTile(
+                context,
+                c,
+                f.id,
+                removable: importedIds.contains(f.id),
+              ),
           ],
         ),
       ),
     ),
   );
+}
+
+Widget _fontTile(
+  BuildContext context,
+  ReaderController c,
+  String id, {
+  bool removable = false,
+}) {
+  final selected = c.fontFamily == id;
+  return ListTile(
+    dense: true,
+    leading: Icon(
+      selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+      size: 20,
+      color: selected
+          ? Theme.of(context).colorScheme.primary
+          : Theme.of(context).colorScheme.onSurfaceVariant,
+    ),
+    title: Text(_fontLabel(c, id)),
+    selected: selected,
+    trailing: removable
+        ? IconButton(
+            icon: const Icon(Icons.delete_outline, size: 18),
+            tooltip: '移除已导入字体',
+            onPressed: () => unawaited(c.removeRemoteFont(id)),
+          )
+        : null,
+    onTap: () {
+      Navigator.pop(context);
+      unawaited(c.selectFontFamily(id));
+    },
+  );
+}
+
+Future<void> showTheme(BuildContext context, ReaderController c) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (_) => AnimatedBuilder(
+      animation: c,
+      builder: (context, _) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .82,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('外观', style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 14),
+              Text('字体', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: () => _showFontPicker(context, c),
+                borderRadius: BorderRadius.circular(4),
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: '字体样式',
+                    border: OutlineInputBorder(),
+                    suffixIcon: Icon(Icons.arrow_drop_down),
+                  ),
+                  child: Text(
+                    _fontLabel(c, c.fontFamily),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              if (c.fontBusy != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '正在下载字体“${_findFont(c, c.fontBusy!)?.title ?? ''}”…',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (c.fontError.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    c.fontError,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
+              if (_findFont(c, c.fontFamily) != null &&
+                  c.installedRemoteFonts.contains(c.fontFamily))
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () =>
+                        unawaited(c.removeRemoteFont(c.fontFamily)),
+                    icon: const Icon(Icons.delete_outline, size: 16),
+                    label: Text(
+                      _findFont(c, c.fontFamily)?.urls.isEmpty == true
+                          ? '移除已导入字体'
+                          : '移除已下载字体',
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest
+                      .withValues(alpha: .5),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  '字体预览：读一本好书，慢享一段时光。',
+                  style: TextStyle(
+                    fontFamily: c.fontFamily == 'system' ? null : c.fontFamily,
+                    fontSize: 17,
+                    letterSpacing: (c.fontWidth - 1.0) * 6.0,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              _TuningSlider(
+                label: '字体大小',
+                value: c.fontScale,
+                min: .85,
+                max: 1.35,
+                divisions: 10,
+                onChanged: c.setFontScale,
+                onEnd: () => unawaited(c.persist()),
+              ),
+              _TuningSlider(
+                label: '字体宽度',
+                value: c.fontWidth,
+                min: .85,
+                max: 1.25,
+                divisions: 8,
+                onChanged: c.setFontWidth,
+                onEnd: () => unawaited(c.persist()),
+              ),
+              _TuningSlider(
+                label: '字体粗细',
+                value: c.fontWeightScale,
+                min: .7,
+                max: 1.4,
+                divisions: 7,
+                onChanged: c.setFontWeightScale,
+                onEnd: () => unawaited(c.persist()),
+              ),
+              const SizedBox(height: 18),
+              Text('显示模式', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              RadioListTile<ThemeMode>(
+                value: ThemeMode.system,
+                groupValue: c.theme,
+                onChanged: (v) {
+                  if (v != null) unawaited(c.setTheme(v));
+                },
+                title: const Text('跟随系统'),
+                secondary: const Icon(Icons.brightness_auto_rounded),
+              ),
+              RadioListTile<ThemeMode>(
+                value: ThemeMode.light,
+                groupValue: c.theme,
+                onChanged: (v) {
+                  if (v != null) unawaited(c.setTheme(v));
+                },
+                title: const Text('浅色模式'),
+                secondary: const Icon(Icons.light_mode_rounded),
+              ),
+              RadioListTile<ThemeMode>(
+                value: ThemeMode.dark,
+                groupValue: c.theme,
+                onChanged: (v) {
+                  if (v != null) unawaited(c.setTheme(v));
+                },
+                title: const Text('深色模式'),
+                secondary: const Icon(Icons.dark_mode_rounded),
+              ),
+              const Divider(height: 24),
+              Text('主题风格', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              _AppearanceChoice(
+                value: 'classic',
+                selected: c.themeStyle,
+                title: '经典暖纸（默认）',
+                subtitle: '原有暖纸配色、轻量卡片与紧凑布局。',
+                onTap: c.setThemeStyle,
+              ),
+              _AppearanceChoice(
+                value: 'glass',
+                selected: c.themeStyle,
+                title: '液态玻璃',
+                subtitle: '护眼渐变光斑背景、磨砂半透明卡片与玻璃悬浮导航。',
+                previewColor: c.glassTint != 0
+                    ? HSLColor.fromColor(Color(c.glassTint))
+                          .withLightness(
+                            Theme.of(context).brightness == Brightness.dark
+                                ? .18
+                                : .90,
+                          )
+                          .toColor()
+                    : c.glassGradient > 0
+                    ? kGlassGradients[c.glassGradient - 1].first
+                    : null,
+                onTap: c.setThemeStyle,
+              ),
+              if (c.themeStyle == 'glass') ...[
+                const SizedBox(height: 4),
+                Text(
+                  '玻璃背景 · 渐变',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _DefaultTintDot(
+                      selected: c.glassTint == 0 && c.glassGradient == 0,
+                      onTap: () => unawaited(c.setGlassGradient(0)),
+                    ),
+                    for (var i = 0; i < kGlassGradients.length; i++)
+                      _GradientDot(
+                        colors: kGlassGradients[i],
+                        selected: c.glassTint == 0 && c.glassGradient == i + 1,
+                        onTap: () => unawaited(c.setGlassGradient(i + 1)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '玻璃背景 · 纯色',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final tint in kGlassTints)
+                      _AccentDot(
+                        color: tint,
+                        selected: c.glassTint == tint,
+                        onTap: () => unawaited(c.setGlassTint(tint)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '渐变是多种颜色过渡，纯色是单一颜色背景。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+              ],
+              _AppearanceChoice(
+                value: 'custom',
+                selected: c.themeStyle,
+                title: '自选配色',
+                subtitle: '统一圆角与浅色卡片，点下面的颜色就能任意换主题色。',
+                onTap: c.setThemeStyle,
+              ),
+              if (c.themeStyle == 'custom') ...[
+                const SizedBox(height: 4),
+                Text(
+                  '主题色',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    // 常用色在前；补丁下发的配色预设追加在后面。
+                    for (final color in {
+                      ...kAccentColors,
+                      for (final preset in c.patchColorPresets) preset.color,
+                    })
+                      _AccentDot(
+                        color: color,
+                        selected: c.accentColor == color,
+                        onTap: () => unawaited(c.setAccentColor(color)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '常用颜色在前，点一下立即生效。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+              ],
+              _AppearanceChoice(
+                value: 'eink',
+                selected: c.themeStyle,
+                title: '墨水屏纸面',
+                subtitle: '黑白灰高对比、无动画，适合墨水屏。',
+                onTap: c.setThemeStyle,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// 自选配色的常用色（前面的更常用）。
+const kAccentColors = <int>[
+  0xff1e88e5, // 天空蓝
+  0xff43a047, // 森绿
+  0xff00897b, // 青绿
+  0xff8e24aa, // 紫罗兰
+  0xffe53935, // 朱红
+  0xfffb8c00, // 橙色
+  0xff3949ab, // 靛蓝
+  0xffd81b60, // 玫瑰粉
+  0xff6d4c41, // 咖啡棕
+  0xff546e7a, // 蓝灰
+  0xff7cb342, // 草绿
+  0xfffbc02d, // 明黄
+  0xff00acc1, // 青色
+  0xff00838f, // 深青
+  0xff9e9e9e, // 银灰
+  0xff212121, // 墨黑
+];
+
+/// 液态玻璃背景的渐变预设（浅色模式展示色）。
+const kGlassGradients = <List<Color>>[
+  [Color(0xffd8e4f0), Color(0xffe0d8f0), Color(0xffdcdcee)], // 蓝紫
+  [Color(0xffd8f0e8), Color(0xffd0e8e0), Color(0xffdcf0d8)], // 青绿
+  [Color(0xfff0e4d0), Color(0xfff0dcc8), Color(0xfff0d8c8)], // 暖橙
+];
+
+/// 渐变圆点。
+class _GradientDot extends StatelessWidget {
+  final List<Color> colors;
+  final bool selected;
+  final VoidCallback onTap;
+  const _GradientDot({
+    required this.colors,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(22),
+      onTap: onTap,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: colors,
+          ),
+          border: Border.all(
+            color: selected
+                ? Theme.of(context).colorScheme.surface
+                : Colors.white.withValues(alpha: .5),
+            width: selected ? 4 : 1.5,
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: colors.first.withValues(alpha: .45),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : null,
+        ),
+        child: selected
+            ? const Icon(Icons.check_rounded, color: Colors.white, size: 20)
+            : null,
+      ),
+    );
+  }
+}
+
+/// 液态玻璃背景的可选色调（经典、差别明显的颜色）。
+const kGlassTints = <int>[
+  0xff4a7ba8, // 蓝
+  0xff4a9a6a, // 绿
+  0xffc08a3a, // 橙
+  0xffc05a5a, // 红
+  0xff8a5ab0, // 紫
+  0xff3a9a9a, // 青
+  0xffd0608a, // 粉
+  0xff7a7a8a, // 灰
+  // 经典暖纸色系（暖米黄 / 暖陶 / 暖棕 / 暖橄榄）
+  0xffd9c39a, // 米黄
+  0xffc9996a, // 暖陶
+  0xffa08050, // 暖棕
+  0xff8a9a5a, // 暖橄榄
+];
+
+/// 「默认」玻璃背景色调的圆点：渐变底 + 「默认」字样。
+class _DefaultTintDot extends StatelessWidget {
+  final bool selected;
+  final VoidCallback onTap;
+  const _DefaultTintDot({required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(22),
+      onTap: onTap,
+      child: Container(
+        width: 48,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: const Color(0xffd9e8e8),
+          border: Border.all(
+            color: selected
+                ? Theme.of(context).colorScheme.surface
+                : Colors.white.withValues(alpha: .5),
+            width: selected ? 4 : 1.5,
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: .18),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : null,
+        ),
+        child: Center(
+          child: Text(
+            '默认',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: const Color(0xff4a6b6b),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 主题色小圆点。
+class _AccentDot extends StatelessWidget {
+  final int color;
+  final bool selected;
+  final VoidCallback onTap;
+  const _AccentDot({
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Color(color);
+    return InkWell(
+      borderRadius: BorderRadius.circular(22),
+      onTap: onTap,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: c,
+          border: Border.all(
+            color: selected
+                ? Theme.of(context).colorScheme.surface
+                : Colors.white.withValues(alpha: .5),
+            width: selected ? 4 : 1.5,
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: c.withValues(alpha: .45),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : null,
+        ),
+        child: selected
+            ? const Icon(Icons.check_rounded, color: Colors.white, size: 20)
+            : null,
+      ),
+    );
+  }
+}
+
+class _AppearanceChoice extends StatelessWidget {
+  final String value, selected, title, subtitle;
+  final ValueChanged<String> onTap;
+  final Color? previewColor;
+  const _AppearanceChoice({
+    required this.value,
+    required this.selected,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.previewColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = value == selected;
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color:
+            previewColor ??
+            (active
+                ? colors.primaryContainer.withValues(alpha: .65)
+                : colors.surfaceContainerHighest.withValues(alpha: .34)),
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => onTap(value),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (active)
+                  Icon(Icons.check_circle_rounded, color: colors.primary),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// 历史记录条目：可选的日期头 + 封面 + 书名作者 + 格式/大小/时间 + 下载与删除操作。
@@ -3803,7 +4732,6 @@ class HistoryTile extends StatelessWidget {
             child: Text(
               dateHeader!,
               style: TextStyle(
-                fontFamily: 'serif',
                 fontSize: 13,
                 color: Theme.of(context).colorScheme.primary,
               ),
@@ -4169,7 +5097,6 @@ class _SectionGridTabState extends State<SectionGridTab> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontFamily: 'serif',
                               fontSize: 12,
                               height: 1.3,
                               fontWeight: FontWeight.w600,
@@ -4183,7 +5110,12 @@ class _SectionGridTabState extends State<SectionGridTab> {
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+                  padding: EdgeInsets.fromLTRB(
+                    14,
+                    6,
+                    14,
+                    24 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   child: Center(
                     child: loading
                         ? const Padding(
@@ -4542,11 +5474,12 @@ class _ReleasesPageState extends State<ReleasesPage> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
-    if (widget.controller.releases.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        widget.controller.loadReleases();
-      });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 每次进入都后台刷新（有缓存时先显示缓存，网络失败也不空白）。
+      widget.controller.loadReleases();
+      // 打开历史版本页时自动检查手机里缺少/已安装哪些补丁。
+      widget.controller.checkPatches();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final abis = await widget.controller.native.supportedAbis();
       if (mounted) setState(() => _abis = abis);
@@ -4666,6 +5599,139 @@ class _ReleasesPageState extends State<ReleasesPage> {
   }
 
   /// 固定在顶部的下载入口：所有版本共用这一组按钮。
+  Widget _patchesCard(ThemeData theme, ReaderController c) {
+    final colors = theme.colorScheme;
+    final installedCount = c.patches
+        .where((p) => isPatchInstalled(p, c.installedPatches))
+        .length;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 8, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.extension_outlined, size: 18, color: colors.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    c.patches.isEmpty
+                        ? '版本补丁'
+                        : '版本补丁 · 已安装 $installedCount/${c.patches.length}',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: c.patchesLoading ? null : c.checkPatches,
+                  child: Text(c.patchesLoading ? '检查中…' : '检查补丁'),
+                ),
+              ],
+            ),
+            if (c.patchesError.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2, bottom: 4, right: 6),
+                child: Text(
+                  c.patchesError,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.error,
+                  ),
+                ),
+              ),
+            if (c.patchesLoading && c.patches.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: LinearProgressIndicator(),
+              )
+            else if (c.patches.isEmpty && c.patchesError.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2, bottom: 4, right: 12),
+                child: Text(
+                  '暂无补丁。小修复（比如官方换域名、补充配色）会通过这里下发，不用等新版本。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              for (final patch in c.patches) _patchRow(theme, c, patch),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _patchRow(ThemeData theme, ReaderController c, AppPatch patch) {
+    final colors = theme.colorScheme;
+    final installed = isPatchInstalled(patch, c.installedPatches);
+    final busy = c.patchBusy == patch.id;
+    final meta = [
+      patch.kindLabel,
+      if (patch.size > 0) '${(patch.size / 1024).toStringAsFixed(1)} KB',
+      if (installed) '已安装',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, right: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  patch.title,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (patch.description.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      patch.description,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    meta,
+                    style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (installed)
+            TextButton(
+              onPressed: c.patchBusy != null
+                  ? null
+                  : () => c.removePatch(patch.id),
+              child: const Text('移除'),
+            )
+          else
+            FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(64, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+              ),
+              onPressed: c.patchBusy != null
+                  ? null
+                  : () => c.installPatch(patch),
+              child: Text(busy ? '安装中…' : '安装'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _downloadCard(ThemeData theme, ReaderController c) {
     final update = c.latestUpdate();
     final abi = update?.abiFor(_abis);
@@ -4881,6 +5947,7 @@ class _ReleasesPageState extends State<ReleasesPage> {
                     padding: const EdgeInsets.all(14),
                     children: [
                       _downloadCard(theme, c),
+                      _patchesCard(theme, c),
                       if (_query.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 4),
@@ -5156,4 +6223,43 @@ class _UpdatePromptState extends State<UpdatePrompt> {
       ],
     );
   }
+}
+
+/// 玻璃折射 shader（按 AndroidLiquidGlass / Godot 示例的 SDF 径向折射思路）。
+/// 用 FlutterFragCoord() 取片段坐标，中心原样、边缘沿法线向内采样（四次方衰减）。
+FragmentProgram? _lensProgram;
+bool _lensProgramTried = false;
+
+Future<void> _ensureLensProgram() async {
+  if (_lensProgramTried) return;
+  _lensProgramTried = true;
+  if (!ImageFilter.isShaderFilterSupported) return;
+  try {
+    _lensProgram = await FragmentProgram.fromAsset('shaders/lens.frag');
+  } catch (_) {
+    _lensProgram = null;
+  }
+}
+
+ImageFilter _lensFilter(Offset? centerPx, double halfPx) {
+  final program = _lensProgram;
+  if (program != null &&
+      centerPx != null &&
+      ImageFilter.isShaderFilterSupported) {
+    try {
+      final shader = program.fragmentShader();
+      // uniform float 索引（忽略 sampler）：
+      //   u_size(引擎注入)=0,1  u_center=2,3  u_radius=4  u_strength=5
+      shader
+        ..setFloat(2, centerPx.dx) // 控件中心（全屏物理像素）
+        ..setFloat(3, centerPx.dy)
+        ..setFloat(4, halfPx * 0.95) // 折射半径
+        ..setFloat(5, halfPx * 1.6); // 边缘向内偏移强度
+      return ImageFilter.shader(shader);
+    } catch (_) {
+      // 落到磨砂回退
+    }
+  }
+  // 回退：透明磨砂玻璃
+  return ImageFilter.blur(sigmaX: 6, sigmaY: 6);
 }

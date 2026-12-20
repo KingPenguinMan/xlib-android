@@ -3,108 +3,141 @@
     "tag_name": "v0.3.2",
     "name": "xlib 0.3.2",
     "body": "- 字体：内置多款字体，可自行导入 TTF / OTF / TTC，字号、宽度、粗细可微调。\n- 主题：新增多种主题风格，液态玻璃背景可换色。\n- 补丁：新增补丁功能，部分优化不用更新版本也能生效。\n- 其他：线路自动切换、搜索更稳、版本记录显示更稳定，修复若干问题。\n\n构建版本：0.3.2。普通版与墨水屏版，各提供 ARM 32 / 64 位安装包。",
-    "created_at": "",
-    "prerelease": true,
+    "created_at": "2026-12-20T20:45:00+08:00",
+    "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "arm64-v8a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.3.2-stable/xlib-android-v0.3.2-arm64-v8a.apk"
+        "name": "xlib-android-v0.3.2-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.2/xlib-android-v0.3.2-arm64-v8a.apk"
       },
       {
-        "name": "armeabi-v7a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.3.2-stable/xlib-android-v0.3.2-armeabi-v7a.apk"
+        "name": "xlib-android-v0.3.2-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.2/xlib-android-v0.3.2-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.2-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.2/xlib-kindle-v0.3.2-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.2-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.2/xlib-kindle-v0.3.2-armeabi-v7a.apk"
       }
     ]
   },
   {
     "tag_name": "v0.3.1",
     "name": "xlib 0.3.1",
-    "body": "- 搜索与筛选：支持按 EPUB、PDF、MOBI、AZW3 等格式找书。点击「显示更多」会在现有结果下方追加书籍，方便连续浏览。\n- 下载进度：在搜索页和首页四个栏目都能看到实时下载进度。点「查看」可打开下载列表，点眼睛可将进度条收起，再点屏幕右侧的小箭头即可展开。底部导航可以照常使用。\n- 下载额度与历史：获取下载链接后，剩余额度会自动更新。\n- 书单与书籍详情：较长的书单支持点击「显示更多」继续加载。向下浏览后，点右下角箭头即可回到顶部，已加载的书籍会保留。\n- 预览与微信读书：调整了预览页返回、上一页和下一页按钮的位置，减少与手机状态栏、导航栏重叠的情况。优化了微信读书大型书架的加载，改善上千本藏书时出现「数据返回过大」的问题。\n- 自定义线路：支持手动添加和删除线路。换机前可在旧设备将线路备份到账号，新设备登录同一账号后即可恢复，与已有线路合并去重。也支持使用迁移码导入。",
-    "created_at": "",
+    "body": "# xlib 0.3.1 更新说明\n\n- 搜索与筛选：支持按 EPUB、PDF、MOBI、AZW3 等格式找书。点击「显示更多」会在现有结果下方追加书籍，方便连续浏览。\n- 下载进度：在搜索页和首页四个栏目都能看到实时下载进度。点「查看」可打开下载列表，点眼睛可将进度条收起，再点屏幕右侧的小箭头即可展开。底部导航可以照常使用。\n- 下载额度与历史：获取下载链接后，剩余额度会自动更新。\n- 书单与书籍详情：较长的书单支持点击「显示更多」继续加载。向下浏览后，点右下角箭头即可回到顶部，已加载的书籍会保留。\n- 预览与微信读书：调整了预览页返回、上一页和下一页按钮的位置，减少与手机状态栏、导航栏重叠的情况。优化了微信读书大型书架的加载，改善上千本藏书时出现「数据返回过大」的问题。\n- 自定义线路：支持手动添加和删除线路。换机前可在旧设备将线路备份到账号，新设备登录同一账号后即可恢复，与已有线路合并去重。也支持使用迁移码导入。",
+    "created_at": "2026-11-29T17:36:00+08:00",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "arm64-v8a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.3.1-stable/xlib-android-v0.3.1-arm64-v8a.apk"
+        "name": "xlib-android-v0.3.1-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.1/xlib-android-v0.3.1-arm64-v8a.apk"
       },
       {
-        "name": "armeabi-v7a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.3.1-stable/xlib-android-v0.3.1-armeabi-v7a.apk"
+        "name": "xlib-android-v0.3.1-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.1/xlib-android-v0.3.1-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.1-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.1/xlib-kindle-v0.3.1-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.1-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.1/xlib-kindle-v0.3.1-armeabi-v7a.apk"
       }
     ]
   },
   {
     "tag_name": "v0.3.0",
     "name": "xlib 0.3.0",
-    "body": "",
-    "created_at": "",
+    "body": "# xlib 0.3.0 稳定版\n\n本次更新带来了书单、书籍评价等新功能，同时修复了若干问题，并将应用更名为 xlib，以便与官方版本区分。\n0.3.0版本以前的版本需要手动选择Android与kindle安装包，因为本次软件名称更改的缘故，导致原本软件内下载程序冲突。会默认下载kindle水墨屏版本。不过除了观感问题，也可以正常使用\n\n## 新增功能\n\n1. **书单功能**：可以把喜欢的书整理成书单，方便集中管理和分享。\n2. **书籍评价 + 作者页**：详情页新增「推荐 / 不推荐」评分，显示评分人数与评论条数；点击作者名可进入该作者的专属页面，查看 TA 在库里的其他作品。\n3. **回血（赞赏）**：「我的」页面新增「回血」入口。xlib 一直免费、开源、无广告，如果你愿意，可以扫码请我们喝杯咖啡——金额随意，不赞赏也完全不影响使用。\n4. **GitHub 历史版本链接**：「我的」页面可查看历史版本，方便回退或下载旧版。\n5. **墨水屏（kindle）主题版**：黑白灰阶、无动画，适配墨水屏设备。\n\n## 优化与修复\n\n1. **新增 HTML 保底链路**：正常情况下仍走官方接口；只有官方链路不可用时，才自动切到网页版链路取数据，不影响日常使用。\n2. **修复下载失败时的缓存堆积**：下载失败后不再残留无效缓存，避免白白占用存储空间。\n3. **应用更名为 xlib**：与官方版本区分开，避免误会。功能和使用方式不变。\n\n## 下载\n\n**普通版**\n\n- [xlib-android-v0.3.0-arm64-v8a.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.3.0/releases/v0.3.0-stable/xlib-android-v0.3.0-arm64-v8a.apk) · 64 位 ARM 手机\n- [xlib-android-v0.3.0-armeabi-v7a.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.3.0/releases/v0.3.0-stable/xlib-android-v0.3.0-armeabi-v7a.apk) · 32 位 ARM 设备\n\n**墨水屏版（kindle）**\n\n- [xlib-kindle-v0.3.0-arm64-v8a.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.3.0/releases/v0.3.0-stable/xlib-kindle-v0.3.0-arm64-v8a.apk) · 64 位\n- [xlib-kindle-v0.3.0-armeabi-v7a.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.3.0/releases/v0.3.0-stable/xlib-kindle-v0.3.0-armeabi-v7a.apk) · 32 位\n\n请选择与原安装包相同的架构覆盖安装。四个包的签名证书一致，可直接覆盖旧版。\n\n校验和见 [SHA256SUMS.txt](https://gitee.com/Gjbone/zlib-android/raw/v0.3.0/releases/v0.3.0-stable/SHA256SUMS.txt)。",
+    "created_at": "2026-11-25T17:49:00+08:00",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "arm64-v8a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.3.0-stable/xlib-android-v0.3.0-arm64-v8a.apk"
+        "name": "xlib-android-v0.3.0-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.0/xlib-android-v0.3.0-arm64-v8a.apk"
       },
       {
-        "name": "armeabi-v7a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.3.0-stable/xlib-android-v0.3.0-armeabi-v7a.apk"
+        "name": "xlib-android-v0.3.0-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.0/xlib-android-v0.3.0-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.0-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.0/xlib-kindle-v0.3.0-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.0-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.3.0/xlib-kindle-v0.3.0-armeabi-v7a.apk"
       }
     ]
   },
   {
     "tag_name": "v0.2.1",
     "name": "xlib 0.2.1",
-    "body": "",
-    "created_at": "",
+    "body": "# z-lib Android 0.2.1 稳定版\n\n## 新增\n\n1. 应用内更新：检测到新版本后，点「立即安装」即可在 App 内直接下载，不用跳浏览器。\n2. 下载进度条：底部显示实时进度，可暂停、继续、取消，下载期间不耽误使用 App。\n3. 下载完成后自动调起系统安装。\n\n## 优化\n\n- 更新弹窗排版调整：「立即安装」按钮固定在弹窗底部，更新说明不再显示冗长的 APK 文件名。\n- 历史版本页顶部会显示「发现新版本」和「立即安装」入口，即使勾选了「不再提醒」也能从这里更新。\n\n## 下载\n\n- [z-lib-android-v0.2.1-arm64-v8a.apk](https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.1/z-lib-android-v0.2.1-arm64-v8a.apk) · [z-lib-android-v0.2.1-armeabi-v7a.apk](https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.1/z-lib-android-v0.2.1-armeabi-v7a.apk)\n\n64 位 ARM 手机选 arm64-v8a，32 位 ARM 设备选 armeabi-v7a。请选择与原安装包相同的架构覆盖安装。",
+    "created_at": "2026-11-16T19:49:00+08:00",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "arm64-v8a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.2.1-stable/z-lib-android-v0.2.1-arm64-v8a.apk"
+        "name": "z-lib-android-v0.2.1-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.1/z-lib-android-v0.2.1-arm64-v8a.apk"
       },
       {
-        "name": "armeabi-v7a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.2.1-stable/z-lib-android-v0.2.1-armeabi-v7a.apk"
+        "name": "z-lib-android-v0.2.1-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.1/z-lib-android-v0.2.1-armeabi-v7a.apk"
       }
     ]
   },
   {
     "tag_name": "v0.2.0",
     "name": "xlib 0.2.0",
-    "body": "",
-    "created_at": "",
+    "body": "# z-lib Android 0.2.0 稳定版\n\n这次是一个「降门槛」的版本：不登录也能先逛了。\n\n## 新增\n\n1. 未登录可浏览：打开 App 就能看到「热门推荐」「新书上架」，以及自己添加的分类分区。\n2. 未登录可搜索：直接搜书名、作者或关键词，结果列表正常显示。\n3. 点书引导登录：未登录时点某本书，会弹出登录框引导登录，而不是报错。\n\n## 说明\n\n- 书籍详情、下载、在线预览、收藏、历史记录、微信读书书架仍需登录（zlib 官方接口要求）。\n- 已登录用户使用方式不变。\n\n## 下载\n\n- [z-lib-android-v0.2.0-arm64-v8a.apk](https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.0/z-lib-android-v0.2.0-arm64-v8a.apk) · [z-lib-android-v0.2.0-armeabi-v7a.apk](https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.0/z-lib-android-v0.2.0-armeabi-v7a.apk)\n\n64 位 ARM 手机选 arm64-v8a，32 位 ARM 设备选 armeabi-v7a。请选择与原安装包相同的架构覆盖安装。",
+    "created_at": "2026-11-16T16:07:00+08:00",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "arm64-v8a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.2.0-stable/z-lib-android-v0.2.0-arm64-v8a.apk"
+        "name": "z-lib-android-v0.2.0-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.0/z-lib-android-v0.2.0-arm64-v8a.apk"
       },
       {
-        "name": "armeabi-v7a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.2.0-stable/z-lib-android-v0.2.0-armeabi-v7a.apk"
+        "name": "z-lib-android-v0.2.0-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.2.0/z-lib-android-v0.2.0-armeabi-v7a.apk"
       }
     ]
   },
   {
     "tag_name": "v0.1.3",
     "name": "xlib 0.1.3",
-    "body": "",
-    "created_at": "",
+    "body": "# z-lib Android 0.1.3 稳定版\n与0.2.0版本基本一致，少了未登录搜索图书等基础功能\n## 新增功能\n\n1. 首页新增图书分区管理：可自定义添加 zlib 官方分类，长按拖动调整顺序。\n2. 搜索接入微信读书源（需先登录微信读书）。\n3. 微信读书的书籍可加入书架，也可一键跳转微信读书 App 阅读。\n4. 微信读书书籍详情新增「热门划线」：支持横滑浏览、查看全部（瀑布流）。\n5. 微信读书栏支持从本地导入书籍，也可移除。\n6. 新增扫码登录 + 连接信息导出/导入：首次登录用另一台设备扫码；登录后可在右上角导出连接信息，换设备或重装后粘贴即可恢复（建议导出后尽快使用，长期存放可能失效）。\n7. 「我的」新增「历史版本」：可查看每个版本的更新内容和发布时间，并下载历史版本。\n\n## 优化与修复\n\n1. 打通「zlib 下载 → 微信读书导入 → 跳转阅读」的完整流程。\n2. 列表和详情页下滑时，右侧固定显示「回到顶部」「搜索」悬浮按钮。\n3. 历史栏新增搜索，可快速筛选书籍。\n4. 新增版本更新提醒：有新版会弹窗提示，可勾选「以后不再提醒」；之后仍可在「历史版本」查看更新。\n5. 收藏同步到 zlib 账号，换设备登录后收藏记录保留。\n6. 修复下载失败后重试会重复消耗下载次数的问题。\n7. 书籍详情页支持长按选中复制文字。\n8. 历史记录删除支持选择「本地删除」或「云端删除」，并支持长按多选批量操作。\n\n## 下载\n\n- [z-lib-android-v0.1.3-arm64-v8a.apk](https://gitee.com/Gjbone/zlib-android/releases/download/v0.1.3/z-lib-android-v0.1.3-arm64-v8a.apk) · [z-lib-android-v0.1.3-armeabi-v7a.apk](https://gitee.com/Gjbone/zlib-android/releases/download/v0.1.3/z-lib-android-v0.1.3-armeabi-v7a.apk)\n\n64 位 ARM 手机选择 arm64-v8a，32 位 ARM 设备选择 armeabi-v7a。请选择与原安装包相同的架构覆盖安装。",
+    "created_at": "2026-11-16T00:36:00+08:00",
     "prerelease": false,
     "draft": false,
     "assets": [
       {
-        "name": "arm64-v8a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.1.3-stable/z-lib-android-v0.1.3-arm64-v8a.apk"
+        "name": "z-lib-android-v0.1.3-arm64-v8a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.1.3/z-lib-android-v0.1.3-arm64-v8a.apk"
       },
       {
-        "name": "armeabi-v7a",
-        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/raw/master/releases/v0.1.3-stable/z-lib-android-v0.1.3-armeabi-v7a.apk"
+        "name": "z-lib-android-v0.1.3-armeabi-v7a.apk",
+        "browser_download_url": "https://gitee.com/Gjbone/zlib-android/releases/download/v0.1.3/z-lib-android-v0.1.3-armeabi-v7a.apk"
       }
     ]
+  },
+  {
+    "tag_name": "v0.1.2",
+    "name": "xlib 0.1.2",
+    "prerelease": false,
+    "draft": false,
+    "body": "# z-lib Android 0.1.2 稳定版\n\n- EPUB、PDF 的详情页将在线预览和下载并排展示。点击预览直接载入，窄屏或大字号时操作按钮可以换行。单本文件上限为 128 MB。\n- 我的收藏保存在当前设备；从侧边栏进入收藏页，可重新打开详情或取消收藏。\n- 包含公共下载目录修复、已有文件检测和失败任务合并。6666\n- 发行包启用 Dart AOT 混淆、R8 压缩混淆及资源裁剪。调试符号单独保管。\n- 64 位 ARM 手机选择 arm64-v8a，32 位 ARM 设备选择 armeabi-v7a，x86_64 设备选择 x86_64。请选与原安装包相同的架构覆盖安装。\n\n\n[z-lib-android-v0.1.2-arm64-v8a.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.1.2/zlib-android/releases/v0.1.2-stable/z-lib-android-v0.1.2-arm64-v8a.apk) · [z-lib-android-v0.1.2-armeabi-v7a.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.1.2/zlib-android/releases/v0.1.2-stable/z-lib-android-v0.1.2-armeabi-v7a.apk) · [z-lib-android-v0.1.2-x86_64.apk](https://gitee.com/Gjbone/zlib-android/raw/v0.1.2/zlib-android/releases/v0.1.2-stable/z-lib-android-v0.1.2-x86_64.apk)**完整的更新日志**: https://gitee.com/Gjbone/zlib-android/commits/v0.1.2",
+    "created_at": "2026-11-11T06:56:00+08:00",
+    "assets": []
   }
 ]

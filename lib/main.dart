@@ -376,7 +376,12 @@ _Look _lookFor(String a, bool dark) {
   int gradientId,
 ) {
   if (tint != 0) {
-    final hsl = HSLColor.fromColor(Color(tint));
+    final raw = Color(tint);
+    // 纯黑等极深颜色：中性深色表面，配合中性黑白配色。
+    if (dark && raw.computeLuminance() < .05) {
+      return (seed: const Color(0xff9a9a9a), surface: const Color(0xff0a0a0a));
+    }
+    final hsl = HSLColor.fromColor(raw);
     final surface = dark
         ? hsl
               .withLightness(.15)
@@ -441,11 +446,23 @@ ThemeData readerTheme(
     seedColor = palette.seed;
     surfaceColor = palette.surface;
   }
-  final scheme = ColorScheme.fromSeed(
-    seedColor: seedColor,
-    brightness: resolvedBrightness,
-    surface: surfaceColor,
-  );
+  // 纯黑等极深玻璃背景使用中性黑白配色，避免 Material 从无彩色种子
+  // 推导出偏粉/偏红的主题色，保证「黑底白字」。
+  final scheme = glassDark
+      ? ColorScheme.fromSeed(
+          seedColor: const Color(0xff9a9a9a),
+          brightness: Brightness.dark,
+          surface: surfaceColor,
+          dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
+        ).copyWith(
+          onSurface: const Color(0xffffffff),
+          onSurfaceVariant: const Color(0xffd6d6d6),
+        )
+      : ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: resolvedBrightness,
+          surface: surfaceColor,
+        );
   final glass = look.glass;
 
   // 卡片：每种风格形态不同（描边 / 白底 / 半透明玻璃 / 暖纸）。

@@ -47,6 +47,17 @@ void main() {
     expect(black.brightness, Brightness.dark);
     expect(black.colorScheme.brightness, Brightness.dark);
     expect(black.colorScheme.surface.computeLuminance(), lessThan(.1));
+    // 纯黑背景配中性黑白主题：主色/文字不偏红（R=G=B）。
+    final primary = black.colorScheme.primary;
+    final onSurface = black.colorScheme.onSurface;
+    expect(primary.r, primary.g);
+    expect(primary.g, primary.b);
+    expect(onSurface.r, onSurface.g);
+    expect(onSurface.g, onSurface.b);
+    expect(onSurface.computeLuminance(), greaterThan(.85));
+    final surface = black.colorScheme.surface;
+    expect(surface.r, surface.g);
+    expect(surface.g, surface.b);
     // 其他常规背景色仍按浅色主题渲染。
     final blue = readerTheme(
       Brightness.light,

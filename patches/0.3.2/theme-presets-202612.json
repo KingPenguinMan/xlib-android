@@ -1,0 +1,10 @@
+{
+  "type": "theme",
+  "presets": [
+    {"name": "焦糖拿铁", "color": "#b07a4a"},
+    {"name": "松石青", "color": "#2f7f8f"},
+    {"name": "抹茶绿", "color": "#5f8c4f"},
+    {"name": "雾霾蓝", "color": "#5b7aa8"},
+    {"name": "梅子紫", "color": "#8b5e9b"}
+  ]
+}

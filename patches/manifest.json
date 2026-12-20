@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "patches": [
+    {
+      "id": "font-patch-test-202612",
+      "title": "新增字体 · 霞鹜文楷屏幕版",
+      "description": "新增一款适合屏幕阅读的楷体，安装后在外观里选择并下载即可使用。",
+      "kind": "font",
+      "url": "https://gitee.com/Gjbone/zlib-android/raw/master/patches/0.3.2/font-patch-test-202612.json",
+      "sha256": "f250ca109d37dc10c23620c4af788c6fa69d710cd7b13218d36e0eb870ad8d36",
+      "size": 430,
+      "minVersion": "0.3.2"
+    }
+  ]
+}

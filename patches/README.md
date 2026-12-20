@@ -47,6 +47,20 @@ patches/
 }
 ```
 
+**液态玻璃纯色（theme · glassTints）** —— 给「玻璃背景 · 纯色」追加颜色，
+例如纯黑（#000000 等极深颜色会自动按深色玻璃渲染）：
+
+```json
+{
+  "type": "theme",
+  "glassTints": [
+    {"name": "纯黑", "color": "#000000"}
+  ]
+}
+```
+
+`presets` 与 `glassTints` 可同时写在一个 `theme` 补丁里。
+
 ## 加一个新补丁
 
 1. 在 `patches/<版本>/` 新建 `<id>.json`，写内容

@@ -249,6 +249,9 @@ class ReaderController extends ChangeNotifier {
   /// 补丁下发的可用字体（选中后下载）。
   List<RemoteFont> patchFonts = const [];
 
+  /// 补丁下发的液态玻璃纯色背景。
+  List<PatchGlassTint> patchGlassTints = const [];
+
   /// 用户自行导入的本地字体（文件位于应用私有字体目录）。
   List<ImportedFont> importedFonts = [];
   bool updateDownloading = false;
@@ -1061,14 +1064,17 @@ class ReaderController extends ChangeNotifier {
     patchHosts.clear();
     final presets = <PatchColorPreset>[];
     final fonts = <RemoteFont>[];
+    final glassTints = <PatchGlassTint>[];
     for (final body in installedPatches.values) {
       final effect = parsePatchEffect(body);
       patchHosts.addAll(effect.addHosts);
       presets.addAll(effect.presets);
       fonts.addAll(effect.fonts);
+      glassTints.addAll(effect.glassTints);
     }
     patchColorPresets = presets;
     patchFonts = fonts;
+    patchGlassTints = glassTints;
   }
 
   /// 拉取补丁清单，标记手机里缺少/已安装的补丁（历史版本页调用）。

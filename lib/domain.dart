@@ -15,6 +15,12 @@ const knownHosts = <String>[
   'zliba.ru',
 ];
 
+/// Additional active domains reported by the trusted API domain endpoint.
+final Set<String> discoveredHosts = <String>{};
+
+/// 补丁下发的线路域名（运行时生效，不写进代码；卸载补丁即失效）。
+final Set<String> patchHosts = <String>{};
+
 const routeBackupPrefix = 'xlib 线路备份 · ';
 
 bool trustedOrigin(Uri uri, [Set<String> customOrigins = const {}]) =>
@@ -24,11 +30,16 @@ bool trustedOrigin(Uri uri, [Set<String> customOrigins = const {}]) =>
     (customOrigins.contains(uri.origin) ||
         ((uri.port == 0 || uri.port == 443) &&
             (knownHosts.contains(uri.host) ||
+                discoveredHosts.contains(uri.host) ||
+                patchHosts.contains(uri.host) ||
                 knownHosts.any(
                   (host) =>
                       host != 'z-lib.by' &&
                       host != 'z-library.sk' &&
                       uri.host.endsWith('.$host'),
+                ) ||
+                patchHosts.any(
+                  (host) => host.isNotEmpty && uri.host.endsWith('.$host'),
                 ))));
 
 String textValue(dynamic value) => value == null ? '' : '$value';

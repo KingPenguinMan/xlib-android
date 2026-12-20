@@ -78,6 +78,9 @@ class BookCover extends StatelessWidget {
   const BookCover(this.book, {super.key, this.width = 58, this.height = 84});
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // 液态玻璃等渐变主题：无封面时的占位也做成半透明玻璃，不突兀。
+    final glassy = theme.scaffoldBackgroundColor == Colors.transparent;
     final colors = [
       const Color(0xffd9e3d5),
       const Color(0xffeadaca),
@@ -87,7 +90,19 @@ class BookCover extends StatelessWidget {
     final bg =
         colors[book.title.runes.fold<int>(0, (a, b) => a + b) % colors.length];
     Widget placeholder() => Container(
-      color: bg,
+      decoration: glassy
+          ? BoxDecoration(
+              color: theme.colorScheme.surface.withValues(
+                alpha: theme.brightness == Brightness.dark ? .12 : .20,
+              ),
+              border: Border.all(
+                color: Colors.white.withValues(
+                  alpha: theme.brightness == Brightness.dark ? .18 : .42,
+                ),
+              ),
+              borderRadius: BorderRadius.circular(4),
+            )
+          : BoxDecoration(color: bg),
       padding: EdgeInsets.all(width * .12),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -95,7 +110,7 @@ class BookCover extends StatelessWidget {
           Icon(
             Icons.menu_book_rounded,
             size: width * .29,
-            color: const Color(0xff536359),
+            color: glassy ? theme.colorScheme.primary : const Color(0xff536359),
           ),
           SizedBox(height: height * .08),
           Text(
@@ -104,7 +119,9 @@ class BookCover extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: const Color(0xff32483c),
+              color: glassy
+                  ? theme.colorScheme.onSurface
+                  : const Color(0xff32483c),
               fontSize: width * .14,
               fontWeight: FontWeight.w700,
             ),

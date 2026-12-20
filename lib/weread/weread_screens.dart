@@ -638,7 +638,12 @@ class _ShelfView extends StatelessWidget {
     return RefreshIndicator(
       onRefresh: c.loadShelf,
       child: GridView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          24 + MediaQuery.paddingOf(context).bottom,
+        ),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 3,
           crossAxisSpacing: 12,

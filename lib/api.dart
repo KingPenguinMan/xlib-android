@@ -221,6 +221,39 @@ class LibraryApi {
   }
   void close() => transport.close();
 
+  /// Refresh the active mirror list provided by the trusted domains endpoint.
+  /// A failed refresh leaves the built-in and saved custom routes available.
+  Future<void> refreshDomains(String origin) async {
+    final response = await transport.request(
+      origin,
+      '/eapi/info/domains',
+      timeout: const Duration(seconds: 8),
+    );
+    final data = decode(response);
+    final entries =
+        data['domains'] ??
+        (data['data'] is Map ? (data['data'] as Map)['domains'] : null);
+    if (entries is! List) return;
+    final hosts = <String>{};
+    for (final entry in entries.whereType<Map>()) {
+      final host = textValue(entry['domain']).trim().toLowerCase();
+      if (entry['contentAvailable'] != true ||
+          entry['isRedirector'] == true ||
+          host.length > 253 ||
+          !RegExp(
+            r'^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$',
+          ).hasMatch(host)) {
+        continue;
+      }
+      hosts.add(host);
+    }
+    if (hosts.isNotEmpty) {
+      discoveredHosts
+        ..clear()
+        ..addAll(hosts);
+    }
+  }
+
   BookPage _resolveCovers(BookPage page, String origin) {
     final base = Uri.parse(origin);
     final books = page.books.map((book) {
@@ -931,6 +964,16 @@ class LibraryApi {
     final text = message.toLowerCase();
     return text.contains('access denied') ||
         text.contains('invalid hash') ||
+        text.contains('429') ||
+        text.contains('502') ||
+        text.contains('503') ||
+        text.contains('504') ||
+        text.contains('521') ||
+        text.contains('522') ||
+        text.contains('too many requests') ||
+        text.contains('rate limit') ||
+        text.contains('requested page not found') ||
+        text.contains('requested book not found') ||
         text.contains('403') ||
         text.contains('404');
   }
@@ -1259,78 +1302,226 @@ class LibraryApi {
     return books;
   }
 
-  /// `/booklists?searchQuery=xxx&page=N` — 社区书单列表 / 搜索（需要登录）。
+  /// 社区书单列表 / 搜索（需要登录）。
   ///
-  /// 书单页是服务端渲染的 HTML，这里解析 `<z-booklist>` 卡片。
-  /// 搜索参数是 `searchQuery`（从页面 JS 的 useSearch 里确认的）。
+  /// 新版 Z-Library 的 `/booklists` 页面由前端脚本请求
+  /// `/papi/booklist/get-page/{page}` 取数据（HTML 里已经没有书单卡片），
+  /// 这里优先调用这个 JSON 接口；旧线路若仍输出 HTML 卡片，
+  /// 则退回解析 `<z-booklist>` / 链接卡片的逻辑。
   Future<BooklistPage> booklists(
     String origin,
     Session session,
     int page, {
     String query = '',
-    String type = '',
+    String type = 'popular',
     String languages = '',
   }) async {
-    final params = <String>['page=$page'];
     final q = query.trim();
-    if (q.isNotEmpty) params.add('searchQuery=${Uri.encodeQueryComponent(q)}');
-    if (type.isNotEmpty) params.add('type=$type');
-    if (languages.isNotEmpty) params.add('languages=$languages');
-    final path = '/booklists?${params.join('&')}';
-    final response = await transport.request(
-      origin,
-      path,
-      session: session,
-      timeout: const Duration(seconds: 24),
-    );
+    final params = <String>[
+      'access=public',
+      'order=${Uri.encodeQueryComponent(type.isEmpty ? 'popular' : type)}',
+      'searchQuery=${Uri.encodeQueryComponent(q)}',
+      'color=all',
+    ];
+    if (languages.isNotEmpty) {
+      for (final lang in languages.split(',')) {
+        final value = lang.trim();
+        if (value.isNotEmpty) {
+          params.add('languages%5B%5D=${Uri.encodeQueryComponent(value)}');
+        }
+      }
+    }
+    String? serverNote;
+    try {
+      final r = await transport.request(
+        origin,
+        '/papi/booklist/get-page/$page?${params.join('&')}',
+        session: session,
+        timeout: const Duration(seconds: 24),
+      );
+      final decoded = jsonDecode(r.body);
+      if (decoded is Map) {
+        final data = Map<String, dynamic>.from(decoded);
+        final note = plainText(data['error']);
+        if (intValue(data['success']) == 1) {
+          final lists = <Booklist>[];
+          final readlists = data['readlists'];
+          if (readlists is List) {
+            for (final raw in readlists.whereType<Map>()) {
+              final b = Map<String, dynamic>.from(raw);
+              final id = textValue(b['id']);
+              if (id.isEmpty) continue;
+              final covers = <String>[];
+              final books = b['books'];
+              if (books is List) {
+                for (final book in books.whereType<Map>()) {
+                  final cover = textValue(book['coverUrl']);
+                  if (cover.isNotEmpty) covers.add(cover);
+                  if (covers.length >= 16) break;
+                }
+              }
+              var title = _cleanTemplate(textValue(b['title'])).trim();
+              if (title.isEmpty) title = '[未命名书单]';
+              lists.add(
+                Booklist(
+                  id: id,
+                  title: title,
+                  href: textValue(b['href']),
+                  description: _cleanTemplate(textValue(b['description']))
+                      .trim(),
+                  quantity: int.tryParse(textValue(b['quantity'])) ?? 0,
+                  isFavorite: b['isFavorite'] == true,
+                  author: _cleanTemplate(textValue(b['author'])),
+                  authorProfile: textValue(b['authorProfile']),
+                  views: textValue(b['views']),
+                  comments: int.tryParse(textValue(b['comments'])) ?? 0,
+                  covers: covers,
+                ),
+              );
+            }
+          }
+          if (lists.isNotEmpty || note.isEmpty) {
+            return BooklistPage(
+              lists,
+              page,
+              data['nextPage'] == true ? page + 1 : page,
+            );
+          }
+          serverNote = note;
+        } else {
+          serverNote = note;
+        }
+      }
+    } catch (_) {
+      // 线路可能仍返回 HTML（旧版本）或网络异常，下面走 HTML 兼容解析。
+    }
+
+    // 旧版页面：解析 `<z-booklist>` 组件或普通书单链接卡片。
+    try {
+      final fallbackParams = <String>[
+        'page=$page',
+        'searchQuery=${Uri.encodeQueryComponent(q)}',
+        if (type.isNotEmpty) 'order=${Uri.encodeQueryComponent(type)}',
+        for (final lang in languages.split(','))
+          if (lang.trim().isNotEmpty)
+            'languages%5B%5D=${Uri.encodeQueryComponent(lang.trim())}',
+      ];
+      final response = await transport.request(
+        origin,
+        '/booklists?${fallbackParams.join('&')}',
+        session: session,
+        timeout: const Duration(seconds: 24),
+      );
+      final parsed = _parseBooklistsHtml(response, page);
+      if (parsed.lists.isNotEmpty) return parsed;
+    } catch (_) {
+      // 兜底也失败时，用前面记下的服务端提示报错。
+    }
+
+    if (serverNote != null && serverNote.isNotEmpty) {
+      final low = serverNote.toLowerCase();
+      if (low.contains('temporary unavailable')) {
+        throw const ApiException('官方书单服务暂时不可用，请稍后再试', retryable: true);
+      }
+      if (low.contains('search query is incorrect')) {
+        throw const ApiException('搜索关键词不正确，请换个词再试', retryable: true);
+      }
+      throw ApiException('书单加载失败：$serverNote', retryable: true);
+    }
+    throw const ApiException('暂时没有找到书单，请稍后重试', retryable: true);
+  }
+
+  /// 解析旧版书单页 HTML（`<z-booklist>` 卡片或普通书单链接卡片）。
+  BooklistPage _parseBooklistsHtml(NetResponse response, int page) {
     final lists = <Booklist>[];
     final seen = <String>{};
-    // 书单卡片是 `<z-booklist>` 自定义元素，元数据都在属性里。
-    for (final match in RegExp(
-      r'<z-booklist([^>]*)>([\s\S]*?)</z-booklist>',
-      dotAll: true,
-    ).allMatches(response.body)) {
-      final attrs = match.group(1) ?? '';
-      final inner = match.group(2) ?? '';
-      final id = _attr(attrs, 'id') ?? '';
-      final href = _attr(attrs, 'href') ?? '';
-      if (href.contains(r'${')) continue;
-      final topic = _cleanTemplate(_attr(attrs, 'topic') ?? '');
-      if (id.isEmpty || topic.isEmpty) continue;
-      if (!seen.add(id)) continue;
-      final desc = _cleanTemplate(_attr(attrs, 'description') ?? '')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-      final qty = int.tryParse(_attr(attrs, 'quantity') ?? '') ?? 0;
-      final isFav = RegExp(r'\bfavorite\b').hasMatch(attrs);
-      final author = _cleanTemplate(_attr(attrs, 'author') ?? '');
-      final authorProfile = _attr(attrs, 'authorProfile') ?? '';
-      final views = _attr(attrs, 'views') ?? '';
-      final comments = int.tryParse(_attr(attrs, 'comments') ?? '') ?? 0;
-      final covers = RegExp(r'<img[^>]*data-src="([^"]+)"')
-          .allMatches(inner)
-          .map((m) => m.group(1)!)
-          .where((u) => u.isNotEmpty)
+    final doc = html.parse(response.body);
+    // Older pages render custom <z-booklist> elements. The newer public page
+    // renders ordinary cards/links, so support both the component and links.
+    for (final node in doc.querySelectorAll('z-booklist[topic]')) {
+      final attrs = node.attributes;
+      final id = attrs['id'] ?? '';
+      final title = _cleanTemplate(attrs['topic'] ?? '').trim();
+      if (id.isEmpty || title.isEmpty || !seen.add(id)) continue;
+      final href = attrs['href'] ?? '/booklist/$id';
+      final covers = node
+          .querySelectorAll('img')
+          .map((e) => e.attributes['data-src'] ?? e.attributes['src'] ?? '')
+          .where((e) => e.isNotEmpty)
           .take(16)
           .toList();
       lists.add(
         Booklist(
           id: id,
-          title: topic,
+          title: title,
           href: href,
-          description: desc,
-          quantity: qty,
-          isFavorite: isFav,
-          author: author,
-          authorProfile: authorProfile,
-          views: views,
+          description: _cleanTemplate(attrs['description'] ?? '').trim(),
+          quantity: int.tryParse(attrs['quantity'] ?? '') ?? 0,
+          isFavorite: attrs.containsKey('favorite'),
+          author: _cleanTemplate(attrs['author'] ?? ''),
+          authorProfile: attrs['authorprofile'] ?? '',
+          views: attrs['views'] ?? '',
+          comments: int.tryParse(attrs['comments'] ?? '') ?? 0,
           covers: covers,
-          comments: comments,
         ),
       );
     }
     if (lists.isEmpty) {
-      throw const ApiException('书单列表读不出来，页面结构可能变了', retryable: true);
+      for (final link in doc.querySelectorAll('a[href]')) {
+        final rawHref = link.attributes['href'] ?? '';
+        final uri = response.uri.resolve(rawHref);
+        final segments = uri.pathSegments;
+        if (segments.length < 2 ||
+            segments.first != 'booklist' ||
+            const {'my', 'favorite', 'create'}.contains(segments[1]))
+          continue;
+        final id = segments[1];
+        final title = link.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (title.isEmpty || title.length > 180 || !seen.add(id)) continue;
+        // Card data is usually attached to a nearby wrapper; walk a few levels
+        // so minor layout changes do not invalidate the list parser again.
+        var card = link;
+        for (var i = 0; i < 4; i++) {
+          if (card.parent == null) break;
+          card = card.parent!;
+          if (card.querySelectorAll('a[href*="/booklist/"]').length > 1) break;
+        }
+        final covers = card
+            .querySelectorAll('img')
+            .map((e) => e.attributes['data-src'] ?? e.attributes['src'] ?? '')
+            .where((e) => e.startsWith('http'))
+            .take(16)
+            .toList();
+        final text = card.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final qtyMatch = RegExp(
+          r'(\d+)\s*(?:本书|books?)',
+          caseSensitive: false,
+        ).firstMatch(text);
+        lists.add(
+          Booklist(
+            id: id,
+            title: title,
+            href: uri.path + (uri.hasQuery ? '?${uri.query}' : ''),
+            description: text == title
+                ? ''
+                : text.replaceFirst(title, '').trim(),
+            quantity: int.tryParse(qtyMatch?.group(1) ?? '') ?? 0,
+            covers: covers,
+          ),
+        );
+      }
+    }
+    if (lists.isEmpty) {
+      final pageText = (doc.body?.text ?? '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAll(RegExp(r'[\w.+-]+@[\w.-]+\.\w+'), '[account]')
+          .trim();
+      debugPrint(
+        'Booklist response summary: status=${response.status}; '
+        'title=${doc.querySelector('title')?.text.trim()}; '
+        'body=${pageText.substring(0, pageText.length > 1200 ? 1200 : pageText.length)}',
+      );
+      throw const ApiException('暂时没有找到书单，请稍后重试', retryable: true);
     }
     var hasNext = false;
     for (final match in RegExp(

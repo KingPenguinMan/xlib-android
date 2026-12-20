@@ -170,6 +170,33 @@ class Transport implements ApiTransport {
 }
 
 void main() {
+  test('public booklists parse standard linked cards after markup changes', () async {
+    final t = Transport()
+      ..body =
+          '''<main><article class="list-card"><a href="/booklist/42/hash/cozy"><h2>治愈系书单</h2></a><p>适合睡前阅读</p><span>18 本书</span><img src="https://img.example/cover.jpg"></article><a href="/booklists?page=2">下一页</a></main>''';
+    final result = await LibraryApi(transport: t)
+        .booklists('https://z-lib.by', const Session('a', 'b', ''), 1);
+    expect(result.lists.single.id, '42');
+    expect(result.lists.single.title, '治愈系书单');
+    expect(result.lists.single.quantity, 18);
+    expect(result.lists.single.covers.single, 'https://img.example/cover.jpg');
+    expect(result.totalPages, 2);
+  });
+  test('public booklist sort and language use current query parameters', () async {
+    final t = Transport()
+      ..body =
+          '<z-booklist id="42" topic="书单" href="/booklist/42/hash/name"></z-booklist>';
+    await LibraryApi(transport: t).booklists(
+      'https://z-lib.by',
+      const Session('a', 'b', ''),
+      1,
+      type: 'popular',
+      languages: 'chinese',
+    );
+    expect(t.path, contains('searchQuery='));
+    expect(t.path, contains('order=popular'));
+    expect(t.path, contains('languages%5B%5D=chinese'));
+  });
   test('booklist parses relative/hash pagination and replaces page query', () async {
     final t = Transport()
       ..body =

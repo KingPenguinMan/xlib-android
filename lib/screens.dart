@@ -4327,13 +4327,16 @@ Future<void> showTheme(BuildContext context, ReaderController c) {
                 title: '液态玻璃',
                 subtitle: '护眼渐变光斑背景、磨砂半透明卡片与玻璃悬浮导航。',
                 previewColor: c.glassTint != 0
-                    ? HSLColor.fromColor(Color(c.glassTint))
-                          .withLightness(
-                            Theme.of(context).brightness == Brightness.dark
-                                ? .18
-                                : .90,
-                          )
-                          .toColor()
+                    ? (Color(c.glassTint).computeLuminance() < .05
+                          ? Color(c.glassTint)
+                          : HSLColor.fromColor(Color(c.glassTint))
+                                .withLightness(
+                                  Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? .18
+                                      : .90,
+                                )
+                                .toColor())
                     : c.glassGradient > 0
                     ? kGlassGradients[c.glassGradient - 1].first
                     : null,
@@ -4374,7 +4377,11 @@ Future<void> showTheme(BuildContext context, ReaderController c) {
                   spacing: 10,
                   runSpacing: 10,
                   children: [
-                    for (final tint in kGlassTints)
+                    // 内置纯色 + 补丁追加的纯色（例如纯黑背景）。
+                    for (final tint in {
+                      ...kGlassTints,
+                      for (final t in c.patchGlassTints) t.color,
+                    })
                       _AccentDot(
                         color: tint,
                         selected: c.glassTint == tint,

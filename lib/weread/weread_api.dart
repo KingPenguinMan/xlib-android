@@ -263,9 +263,7 @@ class WereadApi {
     );
     final bookId = notification['bookId']?.toString() ?? '';
     if (notification['status'] != 1 || bookId.isEmpty) {
-      throw const WereadException(
-        '文件已上传，但微信读书没能确认入库。请先去书架上看看，再决定是否重试。',
-      );
+      throw const WereadException('文件已上传，但微信读书没能确认入库。请先去书架上看看，再决定是否重试。');
     }
     return bookId;
   }

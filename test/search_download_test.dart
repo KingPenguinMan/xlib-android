@@ -31,7 +31,9 @@ void main() {
     addTearDown(weread.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: SearchScreen(controller: c, weread: weread)),
+        home: Scaffold(
+          body: SearchScreen(controller: c, weread: weread),
+        ),
       ),
     );
     expect(find.text('测试关键词'), findsNothing);

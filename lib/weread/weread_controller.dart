@@ -18,8 +18,7 @@ import 'weread_models.dart';
 enum QrPhase { idle, loading, waiting, scanned, error }
 
 class WereadController extends ChangeNotifier {
-  WereadController({WereadClient? client})
-    : client = client ?? WereadClient();
+  WereadController({WereadClient? client}) : client = client ?? WereadClient();
 
   final WereadClient client;
 

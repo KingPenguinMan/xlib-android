@@ -37,7 +37,6 @@ class _ReadingInviteState extends State<ReadingInvite> {
             '一起读书，一起学习',
             style: TextStyle(
               fontSize: 25,
-              fontFamily: 'serif',
               height: 1.28,
               fontWeight: FontWeight.bold,
               color: ink,

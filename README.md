@@ -1,6 +1,6 @@
 # xlib
 
-当前开发基线为 **0.3.1 稳定版**。
+当前开发基线为 **0.3.2 稳定版**。
 
 一个面向 Android 手机和平板的非官方 z-lib 客户端，使用 Flutter 开发。支持线路检测、登录、搜索、查看书籍详情与评价、书单管理、管理下载任务和查看账户历史记录。
 
@@ -22,10 +22,10 @@
 
 ## 下载
 
-在 [Releases](https://github.com/KingPenguinMan/xlib-android/releases/tag/v0.3.1) 下载适合设备的安装包。
+在 [Releases](https://gitee.com/Gjbone/zlib-android/releases/tag/v0.3.2) 下载适合设备的安装包。
 
-- **普通版**：`xlib-android-v0.3.1-*.apk`
-- **墨水屏版**：`xlib-kindle-v0.3.1-*.apk`
+- **普通版**：`xlib-android-v0.3.2-*.apk`
+- **墨水屏版**：`xlib-kindle-v0.3.2-*.apk`
 
 32 位 ARM 设备选 `armeabi-v7a`，64 位 ARM 手机选 `arm64-v8a`。请选择与原安装包相同的架构覆盖安装。
 
@@ -55,6 +55,10 @@ build/app/outputs/flutter-apk/app-release.apk
 bash build_eink.sh
 ```
 
+## 字体
+
+默认跟随系统字体，也可在「我的 → 外观」中选择无衬线、衬线或等宽字体。
+
 ## 下载位置
 
 Android 10 及以上版本通过系统媒体存储写入 `Download/Books`。Android 9 及更早版本首次下载时需要授予存储权限。用户选择自定义目录后，应用会使用该目录；可在应用的「我的 → 下载目录」中恢复默认位置。
@@ -79,4 +83,5 @@ xlib 一直免费、开源、无广告。如果在使用中觉得有帮助，可
 
 ## 更新说明
 
-[0.3.1 更新说明](releases/v0.3.1-stable/更新说明.md) · [SHA-256 校验值](releases/v0.3.1-stable/SHA256SUMS.txt) · [签名和发布流程](ci/发布流程.md)
+[0.3.2 更新说明](releases/v0.3.2-stable/更新说明.md) · [SHA-256 校验值](releases/v0.3.2-stable/SHA256SUMS.txt) · [签名和发布流程](ci/发布流程.md)
+

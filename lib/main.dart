@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -17,8 +19,23 @@ void main() {
   runApp(ReaderApp(controller: ReaderController(), weread: WereadController()));
 }
 
+/// 静态字体没有可变字宽轴，用字距近似整体宽窄（1.0 时不改变原排版）。
+double _widthSpacing(double fontWidth, [double base = 0]) =>
+    base + (fontWidth - 1.0) * 6.0;
+
+/// 按倍率调整字重（100% 保持原设计字重）。
+FontWeight _scaledWeight(FontWeight base, double scale) {
+  final value = (base.value * scale).round().clamp(100, 900);
+  return FontWeight((value / 100).round() * 100);
+}
+
 /// 墨水屏主题：只用黑、白、灰，圆角压小，卡片用描边代替阴影。
-ThemeData einkTheme(Brightness brightness) {
+ThemeData einkTheme(
+  Brightness brightness, {
+  String? fontFamily,
+  double fontWidth = 1.0,
+  double fontWeightScale = 1.0,
+}) {
   final dark = brightness == Brightness.dark;
   final ink = dark ? const Color(0xfff2f2f2) : const Color(0xff101010);
   final paper = dark ? const Color(0xff101010) : const Color(0xffffffff);
@@ -42,6 +59,7 @@ ThemeData einkTheme(Brightness brightness) {
     colorScheme: scheme,
     brightness: brightness,
     scaffoldBackgroundColor: paper,
+    fontFamily: fontFamily,
     // 墨水屏整屏刷新很慢，页面切换不做任何动画。
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {TargetPlatform.android: _NoTransitionsBuilder()},
@@ -99,32 +117,40 @@ ThemeData einkTheme(Brightness brightness) {
       showDragHandle: true,
     ),
     dividerTheme: DividerThemeData(color: line, space: 1),
-    textTheme: const TextTheme(
+    textTheme: TextTheme(
       headlineLarge: TextStyle(
-        fontFamily: 'serif',
         fontSize: 22,
-        fontWeight: FontWeight.w800,
+        fontWeight: _scaledWeight(FontWeight.w800, fontWeightScale),
         height: 1.35,
+        letterSpacing: _widthSpacing(fontWidth),
       ),
       headlineSmall: TextStyle(
-        fontFamily: 'serif',
         fontSize: 20,
-        fontWeight: FontWeight.w700,
+        fontWeight: _scaledWeight(FontWeight.w700, fontWeightScale),
         height: 1.35,
+        letterSpacing: _widthSpacing(fontWidth),
       ),
       titleLarge: TextStyle(
-        fontFamily: 'serif',
         fontSize: 17,
-        fontWeight: FontWeight.w700,
+        fontWeight: _scaledWeight(FontWeight.w700, fontWeightScale),
+        letterSpacing: _widthSpacing(fontWidth),
       ),
       titleMedium: TextStyle(
-        fontFamily: 'serif',
         fontSize: 15,
-        fontWeight: FontWeight.w600,
+        fontWeight: _scaledWeight(FontWeight.w600, fontWeightScale),
         height: 1.5,
+        letterSpacing: _widthSpacing(fontWidth),
       ),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.6),
-      bodySmall: TextStyle(fontSize: 12, height: 1.5),
+      bodyMedium: TextStyle(
+        fontSize: 14,
+        height: 1.6,
+        letterSpacing: _widthSpacing(fontWidth),
+      ),
+      bodySmall: TextStyle(
+        fontSize: 12,
+        height: 1.5,
+        letterSpacing: _widthSpacing(fontWidth),
+      ),
     ),
   );
 }
@@ -143,101 +169,598 @@ class _NoTransitionsBuilder extends PageTransitionsBuilder {
   ) => child;
 }
 
-ThemeData readerTheme(Brightness brightness) {
-  if (einkMode) return einkTheme(brightness);
-  final dark = brightness == Brightness.dark;
-  final scheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xff435534),
-    brightness: brightness,
-    surface: dark ? const Color(0xff1e221b) : const Color(0xfffaf6ec),
+/// 每种主题风格的视觉参数：不只是换配色，圆角、卡片、按钮、输入框、
+/// 导航栏和排版都会一起变化。
+class _Look {
+  final Color seed, lightSurface, darkSurface;
+  final double cardRadius, buttonRadius, inputRadius, sheetRadius, drawerRadius;
+  final double cardElevation;
+  final bool glass, pill, underlineInput, transparent, floatingNav, cardBorder;
+  final bool dense;
+  final double borderAlpha, cardAlpha, bodyHeight, bodySpacing, titleSpacing;
+  final FontWeight titleWeight, headlineWeight;
+  const _Look({
+    required this.seed,
+    required this.lightSurface,
+    required this.darkSurface,
+    this.cardRadius = 8,
+    this.buttonRadius = 16,
+    this.inputRadius = 8,
+    this.sheetRadius = 0,
+    this.drawerRadius = 0,
+    this.cardElevation = 0,
+    this.glass = false,
+    this.pill = false,
+    this.underlineInput = false,
+    this.transparent = false,
+    this.floatingNav = false,
+    this.cardBorder = false,
+    this.dense = false,
+    this.borderAlpha = .05,
+    this.cardAlpha = 1,
+    this.bodyHeight = 1.6,
+    this.bodySpacing = 0,
+    this.titleSpacing = 0,
+    this.titleWeight = FontWeight.w700,
+    this.headlineWeight = FontWeight.w800,
+  });
+}
+
+/// 自选配色：保留统一、圆润的浅色卡片风格，只把主色换成用户选的颜色。
+_Look _customLook(int seed, bool dark) {
+  return _Look(
+    seed: Color(seed),
+    lightSurface: const Color(0xfff6f6f8),
+    darkSurface: const Color(0xff18191c),
+    cardRadius: 16,
+    buttonRadius: 16,
+    inputRadius: 14,
+    sheetRadius: 24,
+    drawerRadius: 18,
+    cardElevation: 0,
+    cardBorder: true,
+    borderAlpha: .08,
+    titleWeight: FontWeight.w600,
+    headlineWeight: FontWeight.w700,
+    titleSpacing: .1,
+    bodyHeight: 1.65,
   );
+}
+
+_Look _lookFor(String a, bool dark) {
+  const w6 = FontWeight.w600, w7 = FontWeight.w700, w8 = FontWeight.w800;
+  switch (a) {
+    case 'glass':
+      return _Look(
+        seed: const Color(0xff3d8694),
+        lightSurface: const Color(0xffe6efec),
+        darkSurface: const Color(0xff152228),
+        cardRadius: 26,
+        buttonRadius: 26,
+        inputRadius: 26,
+        sheetRadius: 34,
+        drawerRadius: 28,
+        cardElevation: 6,
+        glass: true,
+        pill: true,
+        transparent: true,
+        cardBorder: true,
+        borderAlpha: .35,
+        cardAlpha: dark ? .46 : .50,
+        titleWeight: w6,
+        headlineWeight: w6,
+        bodyHeight: 1.65,
+        titleSpacing: -.2,
+      );
+    case 'modern':
+      return _Look(
+        seed: const Color(0xff56699e),
+        lightSurface: const Color(0xfff3f5fb),
+        darkSurface: const Color(0xff1c2030),
+        cardRadius: 26,
+        buttonRadius: 26,
+        inputRadius: 18,
+        sheetRadius: 30,
+        drawerRadius: 28,
+        cardElevation: 0,
+        transparent: true,
+        titleWeight: w6,
+        headlineWeight: w6,
+      );
+    case 'qq':
+      return _Look(
+        seed: const Color(0xff7a5af8),
+        lightSurface: const Color(0xfff4efff),
+        darkSurface: const Color(0xff221c33),
+        cardRadius: 22,
+        buttonRadius: 22,
+        inputRadius: 22,
+        sheetRadius: 28,
+        drawerRadius: 24,
+        cardElevation: 3,
+        transparent: true,
+        floatingNav: true,
+        titleWeight: w7,
+        headlineWeight: w8,
+      );
+    case 'cute':
+      return _Look(
+        seed: const Color(0xffe386a8),
+        lightSurface: const Color(0xfffff3f7),
+        darkSurface: const Color(0xff2d2026),
+        cardRadius: 26,
+        buttonRadius: 26,
+        inputRadius: 24,
+        sheetRadius: 30,
+        drawerRadius: 26,
+        cardElevation: 2,
+        transparent: true,
+        floatingNav: true,
+        pill: true,
+        cardBorder: true,
+        borderAlpha: .14,
+        titleWeight: w6,
+        headlineWeight: w7,
+        bodyHeight: 1.65,
+      );
+    case 'mint':
+      return _Look(
+        seed: const Color(0xff07c160),
+        lightSurface: const Color(0xfff2f2f2),
+        darkSurface: const Color(0xff15171a),
+        cardRadius: 6,
+        buttonRadius: 8,
+        inputRadius: 6,
+        sheetRadius: 14,
+        cardElevation: 0,
+        underlineInput: true,
+        dense: true,
+        titleWeight: FontWeight.w500,
+        headlineWeight: w6,
+        bodyHeight: 1.55,
+      );
+    case 'lavender':
+      return _Look(
+        seed: const Color(0xff8063a9),
+        lightSurface: const Color(0xfff8f4fd),
+        darkSurface: const Color(0xff241f2d),
+        cardRadius: 14,
+        buttonRadius: 14,
+        inputRadius: 12,
+        sheetRadius: 24,
+        drawerRadius: 16,
+        cardElevation: 0,
+        transparent: true,
+        cardBorder: true,
+        borderAlpha: .07,
+        titleWeight: w6,
+        headlineWeight: w7,
+        titleSpacing: .3,
+        bodySpacing: .25,
+        bodyHeight: 1.78,
+      );
+    case 'business':
+      return _Look(
+        seed: const Color(0xff8a6a34),
+        lightSurface: const Color(0xfff7f3ea),
+        darkSurface: const Color(0xff1c1b18),
+        cardRadius: 3,
+        buttonRadius: 3,
+        inputRadius: 3,
+        sheetRadius: 10,
+        cardElevation: 0,
+        cardBorder: true,
+        borderAlpha: .38,
+        dense: true,
+        titleWeight: w6,
+        headlineWeight: w6,
+        titleSpacing: 1.2,
+      );
+    default: // classic
+      return _Look(
+        seed: const Color(0xff435534),
+        lightSurface: const Color(0xfffaf6ec),
+        darkSurface: const Color(0xff1e221b),
+        cardRadius: 8,
+        buttonRadius: 16,
+        inputRadius: 8,
+      );
+  }
+}
+
+/// 液态玻璃主题下，按所选背景（纯色或渐变）推导主题色与表面色，
+/// 让详情页、收藏、书单、微信读书详情、线路等弹窗和页面跟随背景颜色变化。
+({Color seed, Color surface}) _glassPalette(
+  bool dark,
+  int tint,
+  int gradientId,
+) {
+  if (tint != 0) {
+    final hsl = HSLColor.fromColor(Color(tint));
+    final surface = dark
+        ? hsl
+              .withLightness(.15)
+              .withSaturation((hsl.saturation * .55).clamp(.08, .60).toDouble())
+              .toColor()
+        : hsl
+              .withLightness(.94)
+              .withSaturation((hsl.saturation * .55).clamp(.06, .65).toDouble())
+              .toColor();
+    return (seed: Color(tint), surface: surface);
+  }
+  final idx = (gradientId - 1).clamp(0, kGlassGradients.length - 1);
+  final colors = kGlassGradients[idx];
+  final base = HSLColor.fromColor(colors[colors.length ~/ 2]);
+  final seed = base
+      .withSaturation(base.saturation.clamp(.28, .72).toDouble())
+      .withLightness(dark ? .58 : .42)
+      .toColor();
+  final surface = dark
+      ? base
+            .withLightness(.14)
+            .withSaturation((base.saturation * .5).clamp(.08, .55).toDouble())
+            .toColor()
+      : colors.first;
+  return (seed: seed, surface: surface);
+}
+
+ThemeData readerTheme(
+  Brightness brightness, {
+  String? fontFamily,
+  String appearance = 'classic',
+  int accentColor = 0xff435534,
+  int glassTint = 0,
+  int glassGradient = 0,
+  double fontWidth = 1.0,
+  double fontWeightScale = 1.0,
+}) {
+  if (einkMode || appearance == 'eink') {
+    return einkTheme(
+      brightness,
+      fontFamily: fontFamily,
+      fontWidth: fontWidth,
+      fontWeightScale: fontWeightScale,
+    );
+  }
+  // 纯黑等极深玻璃背景：直接按深色玻璃渲染，文字/卡片自动切到深色主题。
+  final glassDark =
+      appearance == 'glass' &&
+      glassTint != 0 &&
+      Color(glassTint).computeLuminance() < .05;
+  final dark = brightness == Brightness.dark || glassDark;
+  final resolvedBrightness = dark ? Brightness.dark : Brightness.light;
+  final look = appearance == 'custom'
+      ? _customLook(accentColor, dark)
+      : _lookFor(appearance, dark);
+  // 液态玻璃选了纯色/渐变背景后，主题色与卡片、弹窗底色都按所选颜色推导，
+  // 不再固定为默认青绿色。
+  var seedColor = look.seed;
+  var surfaceColor = dark ? look.darkSurface : look.lightSurface;
+  if (appearance == 'glass' && (glassTint != 0 || glassGradient > 0)) {
+    final palette = _glassPalette(dark, glassTint, glassGradient);
+    seedColor = palette.seed;
+    surfaceColor = palette.surface;
+  }
+  final scheme = ColorScheme.fromSeed(
+    seedColor: seedColor,
+    brightness: resolvedBrightness,
+    surface: surfaceColor,
+  );
+  final glass = look.glass;
+
+  // 卡片：每种风格形态不同（描边 / 白底 / 半透明玻璃 / 暖纸）。
+  final Color cardColor;
+  switch (appearance) {
+    case 'classic':
+      cardColor = dark ? const Color(0xff272d23) : const Color(0xfff6f1e6);
+      break;
+    case 'glass':
+      cardColor = scheme.surface.withValues(alpha: look.cardAlpha);
+      break;
+    case 'mint':
+      cardColor = dark ? const Color(0xff1f2328) : Colors.white;
+      break;
+    case 'business':
+      cardColor = dark ? const Color(0xff23221e) : const Color(0xfffbf8f1);
+      break;
+    case 'qq':
+    case 'cute':
+      cardColor = dark ? scheme.surfaceContainerHigh : Colors.white;
+      break;
+    default:
+      cardColor = scheme.surfaceContainerHighest.withValues(alpha: .78);
+  }
+  final Color cardBorderColor;
+  if (appearance == 'business') {
+    cardBorderColor = scheme.primary.withValues(alpha: dark ? .40 : .30);
+  } else if (look.cardBorder) {
+    cardBorderColor = scheme.onSurface.withValues(alpha: look.borderAlpha);
+  } else {
+    cardBorderColor = Colors.transparent;
+  }
+
+  final OutlinedBorder controlShape = look.pill
+      ? const StadiumBorder()
+      : RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(look.buttonRadius),
+        );
+
+  final InputBorder baseInput = look.underlineInput
+      ? UnderlineInputBorder(
+          borderSide: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: .9),
+          ),
+        )
+      : OutlineInputBorder(
+          borderRadius: BorderRadius.circular(look.inputRadius),
+          borderSide: appearance == 'business'
+              ? BorderSide(color: scheme.primary.withValues(alpha: .35))
+              : appearance == 'glass'
+              ? BorderSide(color: scheme.onSurface.withValues(alpha: .18))
+              : BorderSide.none,
+        );
+
+  final Border? appBarBorder = switch (appearance) {
+    'classic' => Border(
+      bottom: BorderSide(
+        color: scheme.outlineVariant.withValues(alpha: .6),
+        width: .6,
+      ),
+    ),
+    'business' => Border(
+      bottom: BorderSide(
+        color: scheme.primary.withValues(alpha: .55),
+        width: 1,
+      ),
+    ),
+    _ => null,
+  };
+
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    brightness: brightness,
-    scaffoldBackgroundColor: scheme.surface,
-    navigationBarTheme: const NavigationBarThemeData(
-      iconTheme: WidgetStatePropertyAll(IconThemeData(size: 19)),
+    brightness: resolvedBrightness,
+    scaffoldBackgroundColor: look.transparent
+        ? Colors.transparent
+        : scheme.surface,
+    fontFamily: fontFamily,
+    // 微信/商务风格去掉水波纹，更接近原生列表点击反馈。
+    splashFactory: appearance == 'mint' || appearance == 'business'
+        ? NoSplash.splashFactory
+        : InkRipple.splashFactory,
+    visualDensity: look.dense
+        ? const VisualDensity(horizontal: -1, vertical: -1)
+        : VisualDensity.standard,
+    navigationBarTheme: NavigationBarThemeData(
+      height: look.dense ? 46 : (look.floatingNav ? 58 : 52),
+      backgroundColor: switch (appearance) {
+        'glass' => scheme.surface.withValues(alpha: .16),
+        'qq' => scheme.surface.withValues(alpha: .97),
+        'cute' => scheme.surface.withValues(alpha: .97),
+        'mint' => dark ? scheme.surface : Colors.white,
+        _ => scheme.surface,
+      },
+      elevation: 0,
+      indicatorColor: switch (appearance) {
+        'classic' => scheme.primary.withValues(alpha: .10),
+        'mint' => scheme.primary.withValues(alpha: .12),
+        'modern' => scheme.primaryContainer.withValues(alpha: .70),
+        'qq' => scheme.primary.withValues(alpha: .14),
+        'cute' => scheme.primary.withValues(alpha: .16),
+        'business' => scheme.primary.withValues(alpha: .12),
+        _ => scheme.primaryContainer.withValues(alpha: .68),
+      },
+      indicatorShape: switch (appearance) {
+        'classic' => null,
+        'mint' => RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+        ),
+        'business' => RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(4),
+        ),
+        _ => const StadiumBorder(),
+      },
+      iconTheme: const WidgetStatePropertyAll(IconThemeData(size: 19)),
       labelTextStyle: WidgetStatePropertyAll(
-        TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+        TextStyle(
+          fontSize: look.dense ? 10 : 11,
+          fontWeight: appearance == 'business'
+              ? FontWeight.w600
+              : FontWeight.w500,
+          letterSpacing: appearance == 'business' ? .8 : 0,
+        ),
       ),
     ),
     drawerTheme: DrawerThemeData(
-      backgroundColor: scheme.surface,
-      shape: const RoundedRectangleBorder(),
+      backgroundColor: glass ? scheme.surface : scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(
+          right: Radius.circular(look.drawerRadius),
+        ),
+      ),
+      elevation: glass || look.floatingNav ? 8 : 0,
     ),
     appBarTheme: AppBarTheme(
-      backgroundColor: scheme.surface,
-      shape: Border(
-        bottom: BorderSide(color: scheme.outlineVariant, width: .6),
-      ),
+      backgroundColor: glass || look.transparent
+          ? Colors.transparent
+          : scheme.surface,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: appearance == 'mint' || appearance == 'business',
+      shape: appBarBorder,
       surfaceTintColor: Colors.transparent,
+      foregroundColor: scheme.onSurface,
+      titleTextStyle: TextStyle(
+        fontSize: look.dense ? 17 : 20,
+        fontWeight: look.titleWeight,
+        letterSpacing: look.titleSpacing,
+        color: scheme.onSurface,
+      ),
       systemOverlayStyle: dark
           ? SystemUiOverlayStyle.light
           : SystemUiOverlayStyle.dark,
     ),
     inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: scheme.surfaceContainerHighest.withValues(alpha: .48),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: BorderSide.none,
-      ),
+      filled: !look.underlineInput,
+      fillColor: look.underlineInput
+          ? null
+          : glass
+          ? (dark
+                ? Colors.white.withValues(alpha: .08)
+                : Colors.white.withValues(alpha: .26))
+          : scheme.surfaceContainerHighest.withValues(alpha: .5),
+      border: baseInput,
+      enabledBorder: baseInput,
+      focusedBorder: look.underlineInput
+          ? UnderlineInputBorder(
+              borderSide: BorderSide(color: scheme.primary, width: 1.6),
+            )
+          : OutlineInputBorder(
+              borderRadius: BorderRadius.circular(look.inputRadius),
+              borderSide: BorderSide(
+                color: scheme.primary.withValues(alpha: .65),
+                width: 1.2,
+              ),
+            ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size(48, 50),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: controlShape,
+        elevation: appearance == 'business' ? 0 : null,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(48, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: controlShape,
+        side: appearance == 'business'
+            ? BorderSide(color: scheme.primary.withValues(alpha: .6))
+            : null,
       ),
     ),
     cardTheme: CardThemeData(
-      elevation: 0,
+      elevation: look.cardElevation,
       margin: EdgeInsets.zero,
-      color: dark ? const Color(0xff272d23) : const Color(0xfff6f1e6),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      color: cardColor,
+      shadowColor: glass
+          ? Colors.black.withValues(alpha: .18)
+          : appearance == 'qq' || appearance == 'cute'
+          ? scheme.primary.withValues(alpha: .22)
+          : Colors.black.withValues(alpha: .12),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(look.cardRadius),
+        side: look.cardBorder || appearance == 'business'
+            ? BorderSide(color: cardBorderColor)
+            : BorderSide.none,
+      ),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: scheme.surface,
+      backgroundColor: glass
+          ? scheme.surface.withValues(alpha: .90)
+          : scheme.surface,
+      shape: look.sheetRadius > 0
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(look.sheetRadius),
+              ),
+            )
+          : null,
       showDragHandle: true,
     ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: glass
+          ? scheme.surface.withValues(alpha: .92)
+          : scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(
+          look.cardRadius > 16 ? look.cardRadius : 16,
+        ),
+      ),
+    ),
     dividerTheme: DividerThemeData(
-      color: scheme.outlineVariant.withValues(alpha: .5),
+      color: appearance == 'business'
+          ? scheme.primary.withValues(alpha: .32)
+          : scheme.outlineVariant.withValues(
+              alpha: appearance == 'mint' ? .9 : .5,
+            ),
+      thickness: appearance == 'business' ? .8 : .6,
       space: 1,
     ),
-    textTheme: const TextTheme(
+    tabBarTheme: TabBarThemeData(
+      labelColor: scheme.primary,
+      unselectedLabelColor: scheme.onSurfaceVariant,
+      indicatorSize: TabBarIndicatorSize.label,
+      dividerColor: scheme.outlineVariant.withValues(
+        alpha: look.glass ? .3 : .55,
+      ),
+      labelStyle: TextStyle(
+        fontSize: look.dense ? 13 : 14,
+        fontWeight: FontWeight.w600,
+        letterSpacing: look.titleSpacing,
+      ),
+      unselectedLabelStyle: TextStyle(
+        fontSize: look.dense ? 13 : 14,
+        fontWeight: FontWeight.w500,
+      ),
+      indicator: switch (appearance) {
+        'qq' || 'cute' || 'modern' => BoxDecoration(
+          color: scheme.primaryContainer.withValues(alpha: .70),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        'business' => UnderlineTabIndicator(
+          borderSide: BorderSide(color: scheme.primary, width: 1.5),
+        ),
+        _ => UnderlineTabIndicator(
+          borderSide: BorderSide(
+            color: scheme.primary,
+            width: look.glass ? 3 : 2.5,
+          ),
+        ),
+      },
+    ),
+    textTheme: TextTheme(
       headlineLarge: TextStyle(
-        fontFamily: 'serif',
-        fontSize: 22,
-        fontWeight: FontWeight.w800,
+        fontSize: look.dense ? 20 : 22,
+        fontWeight: _scaledWeight(look.headlineWeight, fontWeightScale),
         height: 1.35,
-        letterSpacing: -.8,
+        letterSpacing: _widthSpacing(
+          fontWidth,
+          look.titleSpacing == 0 ? -.8 : look.titleSpacing,
+        ),
       ),
       headlineSmall: TextStyle(
-        fontFamily: 'serif',
         fontSize: 20,
-        fontWeight: FontWeight.w700,
+        fontWeight: look.headlineWeight,
         height: 1.35,
+        letterSpacing: _widthSpacing(fontWidth, look.titleSpacing),
       ),
       titleLarge: TextStyle(
-        fontFamily: 'serif',
         fontSize: 17,
-        fontWeight: FontWeight.w700,
+        fontWeight: look.titleWeight,
+        letterSpacing: _widthSpacing(fontWidth, look.titleSpacing),
       ),
       titleMedium: TextStyle(
-        fontFamily: 'serif',
         fontSize: 15,
-        fontWeight: FontWeight.w600,
+        fontWeight: _scaledWeight(
+          appearance == 'business' ? FontWeight.w500 : FontWeight.w600,
+          fontWeightScale,
+        ),
         height: 1.5,
+        letterSpacing: _widthSpacing(fontWidth),
       ),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.6),
-      bodySmall: TextStyle(fontSize: 12, height: 1.5),
+      bodyMedium: TextStyle(
+        fontSize: look.dense ? 13.5 : 14,
+        height: look.bodyHeight,
+        letterSpacing: _widthSpacing(fontWidth, look.bodySpacing),
+      ),
+      bodySmall: TextStyle(
+        fontSize: 12,
+        height: 1.5,
+        letterSpacing: _widthSpacing(fontWidth),
+      ),
     ),
   );
 }
@@ -272,25 +795,66 @@ class _ReaderAppState extends State<ReaderApp> {
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: readerTheme(Brightness.light),
-      darkTheme: readerTheme(Brightness.dark),
+      theme: readerTheme(
+        Brightness.light,
+        fontFamily: widget.controller.fontFamily == 'system'
+            ? null
+            : widget.controller.fontFamily,
+        appearance: widget.controller.themeStyle,
+        accentColor: widget.controller.accentColor,
+        glassTint: widget.controller.glassTint,
+        glassGradient: widget.controller.glassGradient,
+        fontWidth: widget.controller.fontWidth,
+        fontWeightScale: widget.controller.fontWeightScale,
+      ),
+      darkTheme: readerTheme(
+        Brightness.dark,
+        fontFamily: widget.controller.fontFamily == 'system'
+            ? null
+            : widget.controller.fontFamily,
+        appearance: widget.controller.themeStyle,
+        accentColor: widget.controller.accentColor,
+        glassTint: widget.controller.glassTint,
+        glassGradient: widget.controller.glassGradient,
+        fontWidth: widget.controller.fontWidth,
+        fontWeightScale: widget.controller.fontWeightScale,
+      ),
       themeMode: widget.controller.theme,
       // 墨水屏下切主题也别做渐变，省一次全屏刷新。
       themeAnimationDuration: einkMode
           ? Duration.zero
           : kThemeAnimationDuration,
       home: AppShell(controller: widget.controller, weread: widget.weread),
-      builder: (context, child) => Stack(
-        children: [
-          if (child != null) child,
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: 56,
-            child: _GlobalUpdateBar(c: widget.controller),
+      builder: (context, child) {
+        final controller = widget.controller;
+        final mq = MediaQuery.of(context);
+        final scale = controller.fontScale;
+        // 全局字体大小调节：保留系统缩放比例，再乘以 App 内的倍率。
+        final scaler = scale == 1.0
+            ? mq.textScaler
+            : TextScaler.linear((mq.textScaler.scale(16) / 16) * scale);
+        return MediaQuery(
+          data: mq.copyWith(textScaler: scaler),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: _ThemeBackdrop(
+                  style: controller.themeStyle,
+                  glassTint: controller.glassTint,
+                  glassGradient: controller.glassGradient,
+                ),
+              ),
+              if (child != null) child,
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 56,
+                child: _GlobalUpdateBar(c: controller),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     ),
   );
 }
@@ -433,64 +997,161 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         (_) => unawaited(_startupPrompts()),
       );
     }
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 48,
-        titleSpacing: 0,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'xlib',
-              style: TextStyle(
-                fontSize: 22,
-                fontFamily: 'serif',
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+    final navStyle = c.themeStyle;
+    final floatingNav = navStyle == 'qq' || navStyle == 'cute';
+    final navigationBar = NavigationBar(
+      height: navStyle == 'business' ? 48 : (floatingNav ? 56 : 52),
+      backgroundColor: switch (navStyle) {
+        'glass' => colors.surface.withValues(alpha: .14),
+        'qq' || 'cute' => colors.surface,
+        'mint' =>
+          Theme.of(context).brightness == Brightness.dark
+              ? colors.surface
+              : Colors.white,
+        _ => colors.surface,
+      },
+      indicatorColor: switch (navStyle) {
+        'classic' => colors.primary.withValues(alpha: .10),
+        'mint' => colors.primary.withValues(alpha: .12),
+        'modern' => colors.primaryContainer.withValues(alpha: .70),
+        'qq' => colors.primary.withValues(alpha: .14),
+        'cute' => colors.primary.withValues(alpha: .16),
+        'business' => colors.primary.withValues(alpha: .12),
+        _ => colors.primaryContainer.withValues(alpha: .68),
+      },
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      selectedIndex: c.selectedTab,
+      onDestinationSelected: (index) {
+        if (index == 3 && !_wereadVisited) {
+          setState(() => _wereadVisited = true);
+        }
+        c.setTab(index);
+      },
+      destinations: [
+        const NavigationDestination(
+          icon: Icon(Icons.menu_book_outlined),
+          selectedIcon: Icon(Icons.menu_book_rounded),
+          label: '首页',
         ),
-        actions: [
-          if (c.selectedTab == 2 && c.loggedIn)
-            IconButton(
-              tooltip: '刷新历史',
-              icon: const Icon(Icons.refresh),
-              onPressed: c.historyLoading ? null : c.loadHistory,
-            ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: TextButton.icon(
-              onPressed: () => showRoutes(context, c),
-              icon: c.probing
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : Icon(
-                      Icons.lan_outlined,
-                      size: 18,
-                      color: c.healthyCount > 0 ? colors.primary : colors.error,
-                    ),
-              label: Text(
-                c.probing
-                    ? '检测线路'
-                    : c.healthyCount == 0
-                    ? '选择线路'
-                    : '${c.automatic ? '自动' : '手动'} · ${c.host}',
-                style: const TextStyle(fontSize: 12),
+        const NavigationDestination(
+          icon: Icon(Icons.collections_bookmark_outlined),
+          selectedIcon: Icon(Icons.collections_bookmark_rounded),
+          label: '书单',
+        ),
+        const NavigationDestination(
+          icon: Icon(Icons.history_outlined),
+          selectedIcon: Icon(Icons.history_rounded),
+          label: '历史',
+        ),
+        const NavigationDestination(
+          icon: Icon(Icons.auto_stories_outlined),
+          selectedIcon: Icon(Icons.auto_stories_rounded),
+          label: '微信读书',
+        ),
+      ],
+    );
+    final bottomBar = navStyle == 'glass' && !einkMode
+        ? _GlassNavBar(
+            selectedIndex: c.selectedTab,
+            onSelected: (index) {
+              if (index == 3 && !_wereadVisited) {
+                setState(() => _wereadVisited = true);
+              }
+              c.setTab(index);
+            },
+            items: const [
+              _GlassNavItem(
+                Icons.menu_book_outlined,
+                Icons.menu_book_rounded,
+                '首页',
               ),
-              style: TextButton.styleFrom(maximumSize: const Size(220, 48)),
-            ),
+              _GlassNavItem(
+                Icons.collections_bookmark_outlined,
+                Icons.collections_bookmark_rounded,
+                '书单',
+              ),
+              _GlassNavItem(
+                Icons.history_outlined,
+                Icons.history_rounded,
+                '历史',
+              ),
+              _GlassNavItem(
+                Icons.auto_stories_outlined,
+                Icons.auto_stories_rounded,
+                '微信读书',
+              ),
+            ],
+          )
+        : navigationBar;
+    final appBar = AppBar(
+      toolbarHeight: 48,
+      titleSpacing: 0,
+      title: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'xlib',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
           ),
         ],
       ),
+      actions: [
+        if (c.selectedTab == 2 && c.loggedIn)
+          IconButton(
+            tooltip: '刷新历史',
+            icon: const Icon(Icons.refresh),
+            onPressed: c.historyLoading ? null : c.loadHistory,
+          ),
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: TextButton.icon(
+            onPressed: () => showRoutes(context, c),
+            icon: c.probing
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    Icons.lan_outlined,
+                    size: 18,
+                    color: c.healthyCount > 0 ? colors.primary : colors.error,
+                  ),
+            label: Text(
+              c.probing
+                  ? '检测线路'
+                  : c.healthyCount == 0
+                  ? '选择线路'
+                  : '${c.automatic ? '自动' : '手动'} · ${c.host}',
+              style: const TextStyle(fontSize: 12),
+            ),
+            style: TextButton.styleFrom(maximumSize: const Size(220, 48)),
+          ),
+        ),
+      ],
+    );
+    return Scaffold(
+      // 液态玻璃与悬浮胶囊导航：页面内容延伸到导航下方，
+      // 透过磨砂玻璃能看到滚动内容，产生「悬浮在页面上方」的感觉。
+      extendBody: !einkMode && (navStyle == 'glass' || floatingNav),
+      appBar: navStyle == 'glass' && !einkMode
+          ? PreferredSize(
+              // Scaffold 会自行给 appBar 加上顶部安全区，这里只报工具栏高度。
+              preferredSize: const Size.fromHeight(48),
+              child: ClipRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: appBar,
+                ),
+              ),
+            )
+          : appBar,
       body: SafeArea(
         top: false,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            IndexedStack(
+            _FadeIndexedStack(
               index: c.selectedTab,
               children: [
                 SearchScreen(controller: c, weread: widget.weread),
@@ -509,7 +1170,44 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         width: (MediaQuery.sizeOf(context).width * .82)
             .clamp(280.0, 320.0)
             .toDouble(),
-        child: SafeArea(child: ProfileScreen(controller: c)),
+        // 液态玻璃主题：「我的」抽屉做成磨砂玻璃面板，后面内容透出模糊光影，
+        // 但底色保持足够不透明，文字依然清晰可点。
+        backgroundColor: navStyle == 'glass' && !einkMode
+            ? Colors.transparent
+            : null,
+        child: navStyle == 'glass' && !einkMode
+            ? ClipRRect(
+                borderRadius: const BorderRadius.horizontal(
+                  right: Radius.circular(28),
+                ),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          colors.surface.withValues(alpha: .58),
+                          colors.surface.withValues(alpha: .46),
+                        ],
+                      ),
+                      border: Border(
+                        right: BorderSide(
+                          color: Colors.white.withValues(
+                            alpha:
+                                Theme.of(context).brightness == Brightness.dark
+                                ? .20
+                                : .55,
+                          ),
+                        ),
+                      ),
+                    ),
+                    child: SafeArea(child: ProfileScreen(controller: c)),
+                  ),
+                ),
+              )
+            : SafeArea(child: ProfileScreen(controller: c)),
       ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
@@ -519,44 +1217,110 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             removeBottom: true,
             child: DownloadProgressBar(controller: c),
           ),
-          NavigationBar(
-            height: 52,
-            backgroundColor: colors.surface,
-            indicatorColor: colors.primary.withValues(alpha: .10),
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            selectedIndex: c.selectedTab,
-            onDestinationSelected: (index) {
-              if (index == 3 && !_wereadVisited) {
-                setState(() => _wereadVisited = true);
-              }
-              c.setTab(index);
-            },
-            destinations: [
-              const NavigationDestination(
-                icon: Icon(Icons.menu_book_outlined),
-                selectedIcon: Icon(Icons.menu_book_rounded),
-                label: '首页',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.collections_bookmark_outlined),
-                selectedIcon: Icon(Icons.collections_bookmark_rounded),
-                label: '书单',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.history_outlined),
-                selectedIcon: Icon(Icons.history_rounded),
-                label: '历史',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.auto_stories_outlined),
-                selectedIcon: Icon(Icons.auto_stories_rounded),
-                label: '微信读书',
-              ),
-            ],
-          ),
+          _navBarFor(context, bottomBar, navStyle),
         ],
       ),
     );
+  }
+
+  /// 按主题风格包装底部导航：玻璃磨砂 / 悬浮胶囊(QQ、软萌) / 细线(微信、商务)。
+  Widget _navBarFor(BuildContext context, Widget bar, String style) {
+    final colors = Theme.of(context).colorScheme;
+    if (style == 'glass') {
+      final dark = Theme.of(context).brightness == Brightness.dark;
+      final bottomInset = MediaQuery.paddingOf(context).bottom;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(14, 0, 14, 12 + bottomInset),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(30),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: dark ? .35 : .14),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(30),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  // 玻璃亮边与高光：模拟镜片边缘反光。
+                  borderRadius: BorderRadius.circular(30),
+                  border: Border.all(
+                    color: dark
+                        ? Colors.white.withValues(alpha: .16)
+                        : Colors.white.withValues(alpha: .38),
+                  ),
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: dark
+                        ? [
+                            Colors.white.withValues(alpha: .04),
+                            Colors.white.withValues(alpha: .01),
+                          ]
+                        : [
+                            Colors.white.withValues(alpha: .07),
+                            Colors.white.withValues(alpha: .015),
+                          ],
+                  ),
+                ),
+                child: bar,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (style == 'qq' || style == 'cute') {
+      final radius = style == 'cute' ? 28.0 : 24.0;
+      final bottomInset = MediaQuery.paddingOf(context).bottom;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(12, 0, 12, 10 + bottomInset),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            boxShadow: [
+              BoxShadow(
+                color: colors.primary.withValues(alpha: .18),
+                blurRadius: 22,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: bar,
+          ),
+        ),
+      );
+    }
+    if (style == 'mint') {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            height: .6,
+            color: colors.outlineVariant.withValues(alpha: .8),
+          ),
+          bar,
+        ],
+      );
+    }
+    if (style == 'business') {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(height: 1, color: colors.primary.withValues(alpha: .45)),
+          bar,
+        ],
+      );
+    }
+    return bar;
   }
 }
 
@@ -617,6 +1381,558 @@ class _GlobalUpdateBar extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 液态玻璃背景上的模糊光斑（柔和不抢内容）。
+class _GlassBlob extends StatelessWidget {
+  final Color color;
+  final double size;
+  const _GlassBlob({required this.color, required this.size});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return IgnorePointer(
+      child: ImageFiltered(
+        imageFilter: ImageFilter.blur(sigmaX: 70, sigmaY: 70),
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: color.withValues(alpha: dark ? .26 : .34),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 液态玻璃背景渐变：glassTint 为 0 用默认多色渐变，否则按色调生成柔和渐变。
+LinearGradient _glassGradient(bool dark, int tint, int gradientId) {
+  // 纯色背景（深色模式压暗，浅色模式提亮为柔和浅色）。
+  if (tint != 0) {
+    final raw = Color(tint);
+    // 纯黑等极深颜色直接按所选颜色铺底，不再提亮，保持真正的纯黑。
+    if (raw.computeLuminance() < .05) {
+      return LinearGradient(colors: [raw, raw]);
+    }
+    final hsl = HSLColor.fromColor(raw);
+    final c = dark
+        ? hsl.withLightness(.18).toColor()
+        : hsl.withLightness(.90).toColor();
+    return LinearGradient(colors: [c, c]);
+  }
+  const presets = <List<Color>>[
+    [
+      Color(0xffe7f0ec),
+      Color(0xffd9e8e8),
+      Color(0xffe4e0ee),
+      Color(0xffdcebe1),
+    ],
+    [Color(0xffd8e4f0), Color(0xffe0d8f0), Color(0xffdcdcee)],
+    [Color(0xffd8f0e8), Color(0xffd0e8e0), Color(0xffdcf0d8)],
+    [Color(0xfff0e4d0), Color(0xfff0dcc8), Color(0xfff0d8c8)],
+  ];
+  const darkPresets = <List<Color>>[
+    [Color(0xff10252b), Color(0xff233b48), Color(0xff18252f)],
+    [Color(0xff1c2430), Color(0xff242030), Color(0xff1c2030)],
+    [Color(0xff182820), Color(0xff182420), Color(0xff1c2818)],
+    [Color(0xff2c2218), Color(0xff2c2018), Color(0xff2c1c18)],
+  ];
+  final idx = gradientId.clamp(0, 3);
+  return LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: dark ? darkPresets[idx] : presets[idx],
+  );
+}
+
+/// 主题背景：渐变（切换带过渡动画）与液态玻璃光斑。
+class _ThemeBackdrop extends StatelessWidget {
+  final String style;
+  final int glassTint;
+  final int glassGradient;
+  const _ThemeBackdrop({
+    required this.style,
+    this.glassTint = 0,
+    this.glassGradient = 0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final gradient = einkMode
+        ? null
+        : switch (style) {
+            'glass' => _glassGradient(dark, glassTint, glassGradient),
+            'lavender' => LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomRight,
+              colors: dark
+                  ? const [Color(0xff292233), Color(0xff1c202a)]
+                  : const [Color(0xfffff9ff), Color(0xffeee6f8)],
+            ),
+            'modern' => LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: dark
+                  ? const [Color(0xff20263a), Color(0xff191d29)]
+                  : const [Color(0xfff9faff), Color(0xffe8ebf7)],
+            ),
+            'qq' => LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: dark
+                  ? const [Color(0xff30213e), Color(0xff1c1b2b)]
+                  : const [
+                      Color(0xfffaf5ff),
+                      Color(0xffe9dcff),
+                      Color(0xfff2eafa),
+                    ],
+            ),
+            'cute' => LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: dark
+                  ? const [Color(0xff38232e), Color(0xff231c26)]
+                  : const [
+                      Color(0xfffff8fa),
+                      Color(0xffffe5ed),
+                      Color(0xfffff3e9),
+                    ],
+            ),
+            _ => null,
+          };
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 450),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(gradient: gradient),
+        ),
+        // 自定义纯色背景时去掉流动光斑，保证是干净的纯色。
+        if (style == 'glass' && !einkMode && glassTint == 0)
+          const _GlassBlobs(),
+      ],
+    );
+  }
+}
+
+/// 液态玻璃的流动光斑：缓慢上下浮动，营造柔和的液体感。
+class _GlassBlobs extends StatefulWidget {
+  const _GlassBlobs();
+
+  @override
+  State<_GlassBlobs> createState() => _GlassBlobsState();
+}
+
+class _GlassBlobsState extends State<_GlassBlobs>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 18),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (context, _) {
+          final t = Curves.easeInOutSine.transform(_ctrl.value);
+          return Stack(
+            children: [
+              Positioned(
+                top: -80 + 26 * t,
+                left: -60 + 30 * t,
+                child: const _GlassBlob(color: Color(0xff8fc7cf), size: 270),
+              ),
+              Positioned(
+                top: 170 - 24 * t,
+                right: -90 + 26 * t,
+                child: const _GlassBlob(color: Color(0xffc1b3dd), size: 310),
+              ),
+              Positioned(
+                bottom: 160 + 20 * t,
+                left: -50 + 34 * (1 - t),
+                child: const _GlassBlob(color: Color(0xff9fcfb8), size: 280),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 底部栏目切换时做淡入过渡；用叠放 + 透明度保留各页状态（等价 IndexedStack）。
+class _FadeIndexedStack extends StatelessWidget {
+  final int index;
+  final List<Widget> children;
+  const _FadeIndexedStack({required this.index, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = einkMode
+        ? Duration.zero
+        : const Duration(milliseconds: 240);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (var i = 0; i < children.length; i++)
+          IgnorePointer(
+            ignoring: i != index,
+            // 跟随底部镜片方向做水平平移：向左切换页面左移、向右切换右移。
+            child: AnimatedSlide(
+              offset: Offset((i - index) * .1, 0),
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              child: AnimatedOpacity(
+                opacity: i == index ? 1 : 0,
+                duration: duration,
+                curve: Curves.easeOutCubic,
+                // TickerMode 放在动画内部：否则隐藏页的淡出动画会被停掉。
+                child: TickerMode(enabled: i == index, child: children[i]),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 青音液态玻璃连续底栏：一个可拖动的玻璃镜片指示当前栏目。
+///
+/// 参照 Qyin Liquid Glass 2.0 的手感参数：
+/// 跟随 39/0.86、松手吸附 17.8/0.85、收拢 18.5/0.72；
+/// 按住鼓起、快速滑动拉长，松手按最近项落位。
+class _GlassNavItem {
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  const _GlassNavItem(this.icon, this.selectedIcon, this.label);
+}
+
+class _GlassNavBar extends StatefulWidget {
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+  final List<_GlassNavItem> items;
+  const _GlassNavBar({
+    required this.selectedIndex,
+    required this.onSelected,
+    required this.items,
+  });
+
+  @override
+  State<_GlassNavBar> createState() => _GlassNavBarState();
+}
+
+class _GlassNavBarState extends State<_GlassNavBar>
+    with SingleTickerProviderStateMixin {
+  static const double _height = 58;
+  late final AnimationController _pos = AnimationController.unbounded(
+    vsync: this,
+    value: widget.selectedIndex.toDouble(),
+  );
+
+  bool _pressed = false;
+  double _stretch = 1.0;
+  double _dragStartPos = 0;
+  double _dragStartX = 0;
+  double _grabOffset = 0;
+  double _lastDx = 0;
+  int _startIndex = 0;
+
+  @override
+  void didUpdateWidget(covariant _GlassNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedIndex != widget.selectedIndex && !_pressed) {
+      final target = widget.selectedIndex.toDouble();
+      // 点击/拖动时已经启动弹簧并立即提交切换，这里不要重复起一次。
+      if (_springingTo != null && (_springingTo! - target).abs() < .01) return;
+      if ((_pos.value - target).abs() > 0.02) {
+        _springTo(target, omega: 18.5, zeta: .72);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pos.dispose();
+    super.dispose();
+  }
+
+  double? _springingTo;
+
+  Future<void> _springTo(
+    double target, {
+    double velocity = 0,
+    double omega = 17.8,
+    double zeta = .85,
+    VoidCallback? onDone,
+  }) async {
+    _springingTo = target;
+    final sim = SpringSimulation(
+      SpringDescription(
+        mass: 1,
+        stiffness: omega * omega,
+        damping: 2 * zeta * omega,
+      ),
+      _pos.value,
+      target,
+      velocity,
+    );
+    try {
+      await _pos.animateWith(sim).orCancel;
+    } on TickerCanceled {
+      if (_springingTo == target) _springingTo = null;
+      return;
+    }
+    if (_springingTo == target) _springingTo = null;
+    if (mounted) onDone?.call();
+  }
+
+  int _indexAt(double dx, double tabW) {
+    final n = widget.items.length;
+    return ((dx / tabW) - .5).round().clamp(0, n - 1);
+  }
+
+  void _resetPress() {
+    if (!_pressed && _stretch == 1.0) return;
+    setState(() {
+      _pressed = false;
+      _stretch = 1.0;
+    });
+  }
+
+  void _commit(int index) {
+    if (index != widget.selectedIndex) widget.onSelected(index);
+  }
+
+  void _handlePointerDown(double dx, double tabW) {
+    _pressed = true;
+    _startIndex = widget.selectedIndex;
+    _dragStartPos = _pos.value;
+    _dragStartX = dx;
+    _lastDx = dx;
+    final touchIndex = (dx / tabW) - .5;
+    _grabOffset = touchIndex - _pos.value;
+    setState(() {});
+    // 按住其他项时，镜片先跟过去（预览，不提交）。
+    final downIndex = _indexAt(dx, tabW);
+    if (downIndex != widget.selectedIndex) {
+      _springTo(downIndex.toDouble(), omega: 39, zeta: .86);
+    }
+  }
+
+  void _handleMove(double dx, double tabW) {
+    if (!_pressed) return;
+    final delta = (dx - _dragStartX) / tabW;
+    final decay = (1 - delta.abs() * 2).clamp(0.0, 1.0);
+    final raw = _dragStartPos + delta + _grabOffset * decay;
+    final n = widget.items.length;
+    _pos.value = raw.clamp(-0.25, n - 0.75);
+    final step = ((dx - _lastDx) / tabW).abs();
+    _lastDx = dx;
+    final target = (1 + step * 2.4).clamp(1.0, 1.3);
+    _stretch = _stretch + (target - _stretch) * .4;
+    setState(() {});
+  }
+
+  void _handleRelease(double dx, double tabW, double velocityDx) {
+    final n = widget.items.length;
+    final p = _pos.value;
+    // 按最终落点选最近项；等距时优先靠近起始项的一侧。
+    var target = p.round().clamp(0, n - 1);
+    final lower = p.floor();
+    final upper = p.ceil();
+    if (lower != upper && (p - lower) == (upper - p)) {
+      target = (_startIndex == lower || _startIndex == upper)
+          ? _startIndex
+          : lower;
+    }
+    final velocity = (velocityDx / tabW).clamp(-6.0, 6.0);
+    setState(() {
+      _pressed = false;
+      _stretch = 1.0;
+    });
+    // 松手立即切换页面（与默认主题一样跟手），镜片再继续滑到位。
+    _commit(target);
+    _springTo(target.toDouble(), velocity: velocity, omega: 17.8, zeta: .85);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final n = widget.items.length;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tabW = constraints.maxWidth / n;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => _handlePointerDown(d.localPosition.dx, tabW),
+          onTapUp: (d) {
+            final index = _indexAt(d.localPosition.dx, tabW);
+            setState(() {
+              _pressed = false;
+              _stretch = 1.0;
+            });
+            _commit(index);
+            _springTo(index.toDouble(), omega: 18.5, zeta: .72);
+          },
+          onTapCancel: _resetPress,
+          onPanStart: (d) {
+            if (!_pressed) _handlePointerDown(d.localPosition.dx, tabW);
+          },
+          onPanUpdate: (d) => _handleMove(d.localPosition.dx, tabW),
+          onPanEnd: (d) => _handleRelease(
+            d.localPosition.dx,
+            tabW,
+            d.velocity.pixelsPerSecond.dx,
+          ),
+          onPanCancel: _resetPress,
+          child: SizedBox(
+            height: _height,
+            child: AnimatedBuilder(
+              animation: _pos,
+              builder: (context, _) {
+                final pos = _pos.value;
+                final lensW = (tabW * .72).clamp(52.0, 86.0);
+                final centerX = (pos + .5) * tabW;
+                final stretchX = _stretch;
+                final stretchY = _pressed ? 1.07 : 1.0;
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    // 玻璃镜片：随选中项移动，按压鼓起、滑动拉长。
+                    Positioned(
+                      left: centerX - lensW / 2 - (lensW * (stretchX - 1)) / 2,
+                      top: (_height - 44) / 2,
+                      child: IgnorePointer(
+                        child: Transform.scale(
+                          scaleX: stretchX,
+                          scaleY: stretchY,
+                          child: Container(
+                            width: lensW,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(22),
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: dark
+                                    ? [
+                                        Colors.white.withValues(alpha: .18),
+                                        Colors.white.withValues(alpha: .05),
+                                      ]
+                                    : [
+                                        Colors.white.withValues(alpha: .46),
+                                        Colors.white.withValues(alpha: .14),
+                                      ],
+                              ),
+                              border: Border.all(
+                                color: dark
+                                    ? Colors.white.withValues(alpha: .24)
+                                    : Colors.white.withValues(alpha: .62),
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: colors.primary.withValues(alpha: .16),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < n; i++)
+                            Expanded(
+                              child: Semantics(
+                                button: true,
+                                selected: i == widget.selectedIndex,
+                                label: widget.items[i].label,
+                                onTap: () {
+                                  _commit(i);
+                                  _springTo(
+                                    i.toDouble(),
+                                    omega: 18.5,
+                                    zeta: .72,
+                                  );
+                                },
+                                child: ExcludeSemantics(
+                                  child: _GlassNavTab(
+                                    item: widget.items[i],
+                                    position: pos,
+                                    index: i,
+                                    selected: i == widget.selectedIndex,
+                                    colors: colors,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _GlassNavTab extends StatelessWidget {
+  final _GlassNavItem item;
+  final double position;
+  final int index;
+  final bool selected;
+  final ColorScheme colors;
+  const _GlassNavTab({
+    required this.item,
+    required this.position,
+    required this.index,
+    required this.selected,
+    required this.colors,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final coverage = (1 - (position - index).abs()).clamp(0.0, 1.0);
+    final color = Color.lerp(colors.onSurfaceVariant, colors.primary, coverage);
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(selected ? item.selectedIcon : item.icon, size: 22, color: color),
+        const SizedBox(height: 2),
+        Text(
+          item.label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 }

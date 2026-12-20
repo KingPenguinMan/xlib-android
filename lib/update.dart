@@ -1,13 +1,24 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'eink.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 
-/// 本分支是 GitHub 分发渠道，更新源指向 GitHub 发行版。
-/// 变量名沿用 gitee* 以兼容其他文件的引用，实际地址为 GitHub。
-const giteeRepo = 'KingPenguinMan/xlib-android';
-const giteeReleasesUrl = 'https://api.github.com/repos/$giteeRepo/releases';
-const giteeReleasesPage = 'https://github.com/$giteeRepo/releases';
+import 'eink.dart';
+import 'native.dart';
+
+/// Gitee 仓库信息（仓库已公开，可匿名访问）。
+const giteeRepo = 'Gjbone/zlib-android';
+const giteeReleasesUrl = 'https://gitee.com/api/v5/repos/$giteeRepo/releases';
+
+/// 静态版本清单（raw 访问，无 API 限流），优先读取。
+const releasesManifestUrls = <String>[
+  'https://raw.githubusercontent.com/KingPenguinMan/xlib-android/main/releases.json',
+  'https://gitee.com/Gjbone/zlib-android/raw/master/releases.json',
+];
+const githubReleasesUrl =
+    'https://api.github.com/repos/KingPenguinMan/xlib-android/releases';
+const giteeReleasesPage = 'https://gitee.com/$giteeRepo/releases';
 
 /// GitHub 仓库的发行页入口。
 const githubReleasesPage =
@@ -70,7 +81,7 @@ class AppRelease {
       tag: tag,
       name: '${json['name'] ?? ''}',
       body: '${json['body'] ?? ''}',
-      publishedAt: '${json['published_at'] ?? json['created_at'] ?? ''}',
+      publishedAt: '${json['created_at'] ?? ''}',
       prerelease: json['prerelease'] == true,
       draft: json['draft'] == true,
       apks: apks,
@@ -113,27 +124,84 @@ bool isNewerVersion(String candidate, String installed) {
 }
 
 /// 拉取 Gitee 上全部 release，最新在前。
-Future<List<AppRelease>> fetchReleases() async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+/// 版本记录缓存路径（应用私有目录，网络失败时兜底显示）。
+Future<String> _releasesCacheFile() async {
+  final dir = await NativeBridge().filesDir();
+  return '$dir/releases_cache.json';
+}
+
+/// 从本地缓存恢复版本记录（App 启动时调用，避免首次进历史版本空白）。
+Future<List<AppRelease>> loadCachedReleases() async {
   try {
-    final req = await client.getUrl(
-      Uri.parse('$giteeReleasesUrl?per_page=100&direction=desc'),
-    );
-    req.headers.set(HttpHeaders.userAgentHeader, 'z-lib-android');
-    final response = await req.close();
-    if (response.statusCode != 200) return const [];
-    final decoded = jsonDecode(await utf8.decoder.bind(response).join());
-    if (decoded is! List) return const [];
-    return decoded
-        .whereType<Map>()
-        .map((e) => AppRelease.fromJson(Map<String, dynamic>.from(e)))
-        .where((r) => r.tag.isNotEmpty)
-        .toList();
-  } catch (_) {
-    return const [];
-  } finally {
-    client.close(force: true);
+    final file = await _releasesCacheFile();
+    final cached = await File(file).readAsString();
+    if (cached.isNotEmpty) {
+      final list = _parseReleases(cached);
+      debugPrint('[releases] cache loaded: ${list.length}');
+      return list;
+    }
+  } catch (_) {}
+  return const [];
+}
+
+List<AppRelease> _parseReleases(String text) {
+  final decoded = jsonDecode(text);
+  if (decoded is! List) return const [];
+  return decoded
+      .whereType<Map>()
+      .map((e) => AppRelease.fromJson(Map<String, dynamic>.from(e)))
+      .where((r) => r.tag.isNotEmpty)
+      .toList();
+}
+
+Future<List<AppRelease>> fetchReleases() async {
+  // 优先读静态版本清单（raw 无限流），失败再试 API，最后读本地缓存。
+  for (final url in releasesManifestUrls) {
+    try {
+      final bytes = await NativeBridge().httpGetBytes(url);
+      if (bytes != null && bytes.isNotEmpty) {
+        final text = utf8.decode(bytes);
+        final list = _parseReleases(text);
+        if (list.isNotEmpty) {
+          unawaited(() async {
+            try {
+              final file = await _releasesCacheFile();
+              await File(file).writeAsString(text);
+            } catch (_) {}
+          }());
+          return list;
+        }
+      }
+    } catch (_) {}
   }
+  final urls = <String>[
+    '$giteeReleasesUrl?per_page=100&direction=desc',
+    '$githubReleasesUrl?per_page=100',
+  ];
+  for (final url in urls) {
+    try {
+      final bytes = await NativeBridge().httpGetBytes(url);
+      if (bytes != null && bytes.isNotEmpty) {
+        final text = utf8.decode(bytes);
+        final list = _parseReleases(text);
+        if (list.isNotEmpty) {
+          // 成功才写缓存（异步，不阻塞返回）。
+          unawaited(() async {
+            try {
+              final file = await _releasesCacheFile();
+              await File(file).writeAsString(text);
+              debugPrint('[releases] cache saved: ${list.length}');
+            } catch (_) {}
+          }());
+          return list;
+        }
+      }
+    } catch (_) {
+      // 换下一个源
+    }
+  }
+  // 网络不可用/被限流：读缓存兜底。
+  return loadCachedReleases();
 }
 
 /// 把 Markdown 更新说明转成可读的纯文本（去掉链接、强调、标题、列表符号）。

@@ -2,13 +2,13 @@
   "schema": 1,
   "patches": [
     {
-      "id": "font-patch-test-202612",
-      "title": "新增字体 · 霞鹜文楷屏幕版",
-      "description": "新增一款适合屏幕阅读的楷体，安装后在外观里选择并下载即可使用。",
-      "kind": "font",
-      "url": "https://raw.githubusercontent.com/KingPenguinMan/xlib-android/main/patches/0.3.2/font-patch-test-202612.json",
-      "sha256": "6cb6f5e3895ba1271b1feaa04367b04092f70c6a49836c95c4dbb020ce04e91c",
-      "size": 448,
+      "id": "glass-tint-black-202612",
+      "title": "新增背景色 · 液态玻璃纯黑",
+      "description": "液态玻璃的「玻璃背景 · 纯色」中新增纯黑选项，深色阅读更省电。",
+      "kind": "theme",
+      "url": "https://raw.githubusercontent.com/KingPenguinMan/xlib-android/main/patches/0.3.2/glass-tint-black-202612.json",
+      "sha256": "d7e7886a9ba42d68acf2c1f3c582fd73ee85e7eb3942505f05c5977f7f1e7857",
+      "size": 106,
       "minVersion": "0.3.2"
     }
   ]

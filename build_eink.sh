@@ -7,6 +7,13 @@ set -e
 
 cd "$(dirname "$0")"
 
+VERSION=$(sed -n 's/^version: *\([0-9.]*\)+.*/\1/p' pubspec.yaml | head -n 1)
+if [ -z "$VERSION" ]; then
+  echo "无法从 pubspec.yaml 读取版本号"
+  exit 1
+fi
+echo "构建墨水屏版 v$VERSION"
+
 MANIFEST=android/app/src/main/AndroidManifest.xml
 cp "$MANIFEST" "$MANIFEST.bak"
 trap 'mv -f "$MANIFEST.bak" "$MANIFEST"' EXIT
@@ -26,9 +33,9 @@ if 'EnableImpeller' not in s:
 PY
 
 flutter build apk --release --target-platform android-arm64 --dart-define=EINK=true
-cp build/app/outputs/flutter-apk/app-release.apk ../dist/xlib-kindle-v0.3.1-arm64-v8a.apk
+cp build/app/outputs/flutter-apk/app-release.apk "../dist/xlib-kindle-v$VERSION-arm64-v8a.apk"
 
 flutter build apk --release --target-platform android-arm --dart-define=EINK=true
-cp build/app/outputs/flutter-apk/app-release.apk ../dist/xlib-kindle-v0.3.1-armeabi-v7a.apk
+cp build/app/outputs/flutter-apk/app-release.apk "../dist/xlib-kindle-v$VERSION-armeabi-v7a.apk"
 
 echo "墨水屏版构建完成，Manifest 将自动还原"

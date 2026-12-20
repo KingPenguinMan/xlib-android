@@ -1,0 +1,9 @@
+{
+  "type": "theme",
+  "glassTints": [
+    {
+      "name": "纯黑",
+      "color": "#000000"
+    }
+  ]
+}

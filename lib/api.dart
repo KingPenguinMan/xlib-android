@@ -62,6 +62,7 @@ class HttpTransport implements ApiTransport {
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
   @override
   Map<String, String> cookies(String origin) => Map.of(_cookies[origin] ?? {});
+  void clearCookies() => _cookies.clear();
   @override
   void close() => _client.close(force: true);
 
@@ -116,7 +117,7 @@ class HttpTransport implements ApiTransport {
         if (json != null) {
           req.headers.contentType = ContentType.json;
           req.write(jsonEncode(json));
-        } else if (verb == 'POST') {
+        } else if (verb == 'POST' || (payload != null && payload.isNotEmpty)) {
           req.headers.contentType = ContentType(
             'application',
             'x-www-form-urlencoded',
@@ -219,6 +220,11 @@ class LibraryApi {
   LibraryApi({ApiTransport? transport}) {
     this.transport = transport ?? HttpTransport(customOrigins: customOrigins);
   }
+  void clearCookies() {
+    final t = transport;
+    if (t is HttpTransport) t.clearCookies();
+  }
+
   void close() => transport.close();
 
   /// Refresh the active mirror list provided by the trusted domains endpoint.
@@ -746,6 +752,29 @@ class LibraryApi {
     ).books;
   }
 
+  void _checkWriteResponse(NetResponse response, String action) {
+    if (response.status >= 400) {
+      throw ApiException('$action失败（${response.status}）');
+    }
+    final trimmed = response.body.trimLeft();
+    if (!trimmed.startsWith('{')) return;
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map) return;
+    if (decoded.containsKey('success') && intValue(decoded['success']) != 1) {
+      decode(response);
+      return;
+    }
+    final err = plainText(decoded['error']);
+    if (err.isNotEmpty) {
+      throw ApiException('$action失败：$err');
+    }
+  }
+
   /// 给书籍投票评分（zlib 官方的评价方式）。
   ///
   /// `PUT /papi/user/book/{id}/vote`，body 为 score（+1 推荐 / -1 不推荐）。
@@ -755,13 +784,14 @@ class LibraryApi {
     String bookId,
     int score,
   ) async {
-    await transport.request(
+    final response = await transport.request(
       origin,
       '/papi/user/book/${Uri.encodeComponent(bookId)}/vote',
       method: 'PUT',
       form: {'score': '$score'},
       session: session,
     );
+    _checkWriteResponse(response, '评价提交');
   }
 
   Future<void> saveBook(String origin, Session session, String bookId) async {
@@ -955,7 +985,15 @@ class LibraryApi {
     } on ApiException catch (error) {
       // 线路把 EAPI 封了（400 Access denied）时，降级走网页搜索页。
       if (!_isApiBlocked(error.message)) rethrow;
-      return _searchViaHtml(origin, session, query, page, format, language);
+      return _searchViaHtml(
+        origin,
+        session,
+        query,
+        page,
+        format,
+        language,
+        yearFrom: yearFrom,
+      );
     }
   }
 
@@ -985,11 +1023,13 @@ class LibraryApi {
     String query,
     int page,
     String format,
-    String language,
-  ) async {
+    String language, {
+    int? yearFrom,
+  }) async {
     final params = <String>['page=$page'];
     if (format.isNotEmpty) params.add('extensions[]=${format.toLowerCase()}');
     if (language.isNotEmpty) params.add('languages[]=$language');
+    if (yearFrom != null) params.add('yearFrom=$yearFrom');
     final path = '/s/${Uri.encodeComponent(query)}?${params.join('&')}';
     final r = await transport.request(
       origin,
@@ -1006,7 +1046,10 @@ class LibraryApi {
         break;
       }
     }
-    return BookPage(books, page, hasNext ? page + 1 : page);
+    return _resolveCovers(
+      BookPage(books, page, hasNext ? page + 1 : page),
+      origin,
+    );
   }
 
   /// 分类页是服务端渲染的 HTML，书卡是 `<z-bookcard>` 自定义元素，
@@ -1038,7 +1081,10 @@ class LibraryApi {
         break;
       }
     }
-    return BookPage(books, page, hasNext ? page + 1 : page);
+    return _resolveCovers(
+      BookPage(books, page, hasNext ? page + 1 : page),
+      origin,
+    );
   }
 
   /// `/categories` — 官方分类清单。
@@ -1186,9 +1232,7 @@ class LibraryApi {
       session: session,
       timeout: const Duration(seconds: 20),
     );
-    if (response.status >= 400) {
-      throw ApiException('收藏操作失败（${response.status}）');
-    }
+    _checkWriteResponse(response, '收藏操作');
   }
 
   /// 把书加入已有书单（`/papi/booklist/{listId}/add-book/{bookId}`）。
@@ -1204,9 +1248,7 @@ class LibraryApi {
       session: session,
       timeout: const Duration(seconds: 20),
     );
-    if (response.status >= 400) {
-      throw ApiException('加入书单失败（${response.status}）');
-    }
+    _checkWriteResponse(response, '加入书单');
   }
 
   /// 删除书单（`/papi/booklist/{listId}/delete`）。
@@ -1221,9 +1263,7 @@ class LibraryApi {
       session: session,
       timeout: const Duration(seconds: 20),
     );
-    if (response.status >= 400) {
-      throw ApiException('删除书单失败（${response.status}）');
-    }
+    _checkWriteResponse(response, '删除书单');
   }
 
   /// 创建书单（`/papi/booklist/create`，需要登录）。
@@ -1247,7 +1287,12 @@ class LibraryApi {
       session: session,
       timeout: const Duration(seconds: 20),
     );
-    final data = jsonDecode(response.body);
+    dynamic data;
+    try {
+      data = jsonDecode(response.body);
+    } catch (_) {
+      throw const ApiException('创建书单失败：服务器返回数据格式异常', retryable: true);
+    }
     // 官网成功时返回 {"readlist": {...}}，并没有 success 字段。
     final ok =
         response.status < 400 &&
@@ -1570,6 +1615,9 @@ class LibraryApi {
         break;
       }
     }
-    return BookPage(books, page, hasNext ? page + 1 : page);
+    return _resolveCovers(
+      BookPage(books, page, hasNext ? page + 1 : page),
+      origin,
+    );
   }
 }

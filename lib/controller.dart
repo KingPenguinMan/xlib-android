@@ -987,6 +987,7 @@ class ReaderController extends ChangeNotifier {
     } catch (_) {
       // 云端没同步成，回滚本地，避免本地和云端不一致。
       if (wasBookmarked) {
+        _unmarkedIds.remove(book.id);
         bookmarks.insert(0, book);
       } else {
         bookmarks.removeWhere((b) => b.id == book.id || b.ref == book.ref);
@@ -1161,9 +1162,37 @@ class ReaderController extends ChangeNotifier {
 
   /// 后台下载并安装更新：进度通过 [updateProgress] 上报，可暂停 / 取消。
   StreamSubscription<List<int>>? _updateSub;
+  IOSink? _updateSink;
+  HttpClient? _updateClient;
+  File? _updateFile;
   bool updatePaused = false;
   String? downloadedApkPath;
   String? downloadedApkVersion;
+
+  Future<void> _cleanupUpdateResources({bool deletePartial = false}) async {
+    final sub = _updateSub;
+    final sink = _updateSink;
+    final client = _updateClient;
+    final file = _updateFile;
+    _updateSub = null;
+    _updateSink = null;
+    _updateClient = null;
+    _updateFile = null;
+    try {
+      await sub?.cancel();
+    } catch (_) {}
+    try {
+      await sink?.close();
+    } catch (_) {}
+    try {
+      client?.close(force: true);
+    } catch (_) {}
+    if (deletePartial && file != null) {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+  }
 
   Future<void> startUpdateDownload(String url, {String? version}) async {
     if (updateDownloading) {
@@ -1191,30 +1220,52 @@ class ReaderController extends ChangeNotifier {
       if (dir.isEmpty) throw Exception('无法获取下载目录');
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 15);
+      _updateClient = client;
       final request = await client.getUrl(Uri.parse(url));
       request.headers.set(HttpHeaders.userAgentHeader, 'z-lib-android');
       final response = await request.close();
       if (response.statusCode != 200) {
-        client.close(force: true);
+        await _cleanupUpdateResources();
         throw Exception('下载失败（HTTP ${response.statusCode}）');
       }
       final total = response.contentLength;
       final file = File('${dir.replaceAll('\\', '/')}/update.apk');
       final sink = file.openWrite();
+      _updateFile = file;
+      _updateSink = sink;
       var received = 0;
+      var lastNotifiedProgress = 0.0;
       _updateSub = response.listen(
         (chunk) {
           sink.add(chunk);
           received += chunk.length;
           if (total > 0) {
-            updateProgress = (received / total).clamp(0.0, 1.0);
-            changed();
+            final next = (received / total).clamp(0.0, 1.0);
+            if (next - lastNotifiedProgress >= 0.01 || next >= 1.0) {
+              lastNotifiedProgress = next;
+              updateProgress = next;
+              changed();
+            }
           }
         },
         onDone: () async {
+          _updateSub = null;
+          _updateSink = null;
+          _updateClient = null;
+          _updateFile = null;
           await sink.close();
           client.close(force: true);
-          _updateSub = null;
+          if (total > 0 && received != total) {
+            try {
+              if (await file.exists()) await file.delete();
+            } catch (_) {}
+            updateDownloading = false;
+            updatePaused = false;
+            updateProgress = 0;
+            changed();
+            say('更新下载不完整，请重试');
+            return;
+          }
           updateDownloading = false;
           updatePaused = false;
           updateProgress = 1;
@@ -1229,19 +1280,20 @@ class ReaderController extends ChangeNotifier {
           }
         },
         onError: (Object error) async {
-          await sink.close();
-          client.close(force: true);
-          _updateSub = null;
+          await _cleanupUpdateResources(deletePartial: true);
           updateDownloading = false;
           updatePaused = false;
+          updateProgress = 0;
           changed();
           say('更新下载失败：$error');
         },
         cancelOnError: true,
       );
     } catch (error) {
+      await _cleanupUpdateResources(deletePartial: true);
       updateDownloading = false;
       updatePaused = false;
+      updateProgress = 0;
       changed();
       say('更新下载失败：$error');
     }
@@ -1266,12 +1318,11 @@ class ReaderController extends ChangeNotifier {
   /// 取消当前更新下载。
   void cancelUpdate() {
     if (!updateDownloading) return;
-    _updateSub?.cancel();
-    _updateSub = null;
     updateDownloading = false;
     updatePaused = false;
     updateProgress = 0;
     changed();
+    unawaited(_cleanupUpdateResources(deletePartial: true));
   }
 
   Future<void> removeRecent(String keyword) async {
@@ -1473,7 +1524,17 @@ class ReaderController extends ChangeNotifier {
     historyPage = null;
     historyError = '';
     searchPage = null;
+    bookmarks = [];
+    _unmarkedIds.clear();
+    bookmarksError = '';
+    booklistPage = null;
+    myBooklistPage = null;
+    favoriteBooklistPage = null;
+    booklistsError = '';
+    _downloadLinkCache.clear();
+    api.clearCookies();
     changed();
+    await persist();
   }
 
   void returnToRecommendations() {
@@ -2009,7 +2070,10 @@ class ReaderController extends ChangeNotifier {
         .replaceAll(RegExp(r'\s+'), ' ')
         .replaceAll(RegExp(r'[·:：,，;；.!?！？()（）\[\]【】]'), '')
         .trim();
-    if (normalizedTitle.isNotEmpty) return 'title:$normalizedTitle';
+    if (normalizedTitle.isNotEmpty) {
+      final ext = book.extension.trim().toLowerCase();
+      return ext.isEmpty ? 'title:$normalizedTitle' : 'title:$normalizedTitle|$ext';
+    }
     return book.id.isNotEmpty ? 'id:${book.id}' : 'ref:${book.ref}';
   }
 
@@ -2081,13 +2145,15 @@ class ReaderController extends ChangeNotifier {
           return false;
         }
       }
-      await ensureRoute();
-      final s = session!;
-      final origin = activeOrigin;
       // 复用本次会话内拿到的链接，避免「失败重试」重复消耗下载额度；
       // 只有明确要求刷新（refreshLink）才重新向服务器要链接。
       final cached = refreshLink ? null : _downloadLinkCache[book.ref];
-      final link = cached ?? await api.fileUrl(origin, s, book);
+      final link =
+          cached ?? await read<String>((o, s) => api.fileUrl(o, s, book));
+      await ensureRoute();
+      final s = session;
+      if (s == null) throw const ApiException('请先登录账户', needsLogin: true);
+      final origin = activeOrigin;
       _downloadLinkCache[book.ref] = link;
       if (cached == null) refreshDownloadAccount();
       await native.download(book, link, api.downloadHeaders(origin, s), origin);
@@ -2185,16 +2251,24 @@ class ReaderController extends ChangeNotifier {
       for (var i = 0; i < books.length && i < 50; i++)
         if (books[i].cover.isEmpty && books[i].downloadable) i,
     ];
-    final detailed = await Future.wait(
-      indexes.map((i) async {
+    if (indexes.isEmpty) return;
+    final detailed = <(int, Book)>[];
+    var cursor = 0;
+    Future<void> worker() async {
+      while (cursor < indexes.length) {
+        if (_disposed || !identical(historyPage, page)) return;
+        final i = indexes[cursor++];
         try {
-          return (i, await details(books[i]));
+          detailed.add((i, await details(books[i])));
         } catch (_) {
-          return (i, books[i]);
+          detailed.add((i, books[i]));
         }
-      }),
-    );
-    if (!identical(historyPage, page)) return;
+      }
+    }
+
+    final workerCount = indexes.length < 3 ? indexes.length : 3;
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+    if (_disposed || !identical(historyPage, page)) return;
     for (final item in detailed) {
       final (i, book) = item;
       if (book.cover.isNotEmpty) {
@@ -2213,6 +2287,7 @@ class ReaderController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    unawaited(_cleanupUpdateResources());
     api.close();
     super.dispose();
   }

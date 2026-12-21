@@ -41,6 +41,7 @@ class MainActivity : FlutterActivity() {
         private const val PICK_BOOK_FILE = 1443
         private const val PICK_FONT_FILE = 1444
         private const val WEREAD_KEY_ALIAS = "bookisle_weread_session"
+        private const val ZLIB_KEY_ALIAS = "bookisle_zlib_session"
     }
     private data class PendingDownload(
         val id: String,
@@ -57,6 +58,12 @@ class MainActivity : FlutterActivity() {
     private var pendingFontFile: MethodChannel.Result? = null
 
     override fun onCreate(state: Bundle?) { super.onCreate(state); prefs = getSharedPreferences("bookisle", MODE_PRIVATE); loadRecords() }
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            executor.shutdown()
+        }
+        super.onDestroy()
+    }
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -65,12 +72,12 @@ class MainActivity : FlutterActivity() {
                 "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
                 "loadSettings" -> result.success(prefs.getString("settings", "{}"))
                 "saveSettings" -> { prefs.edit().putString("settings", call.arguments as? String ?: "{}").apply(); result.success(null) }
-                "loadSession" -> result.success(prefs.getString("session", null))
-                "saveSession" -> { val value = call.arguments as? String; prefs.edit().apply { if (value == null) remove("session") else putString("session", value) }.apply(); result.success(null) }
+                "loadSession" -> result.success(readZlibSession())
+                "saveSession" -> { writeZlibSession(call.arguments as? String); result.success(null) }
                 "chooseDirectory" -> chooseDirectory(result)
                 "resetDirectory" -> { prefs.edit().remove("directory").remove("directoryLabel").apply(); result.success(null) }
                 "directoryLabel" -> result.success(directoryLabel())
-                "listDownloads" -> result.success(JSONArray(records.values.map { it }).toString())
+                "listDownloads" -> result.success(snapshotDownloadsJson())
                 "download" -> startDownload(call.arguments as Map<*, *>, result)
                 "cancelDownload" -> { cancelDownload(call.arguments as? String ?: ""); result.success(null) }
                 "pauseDownload" -> { setDownloadState(call.arguments as? String ?: "", "paused"); result.success(null) }
@@ -112,26 +119,30 @@ class MainActivity : FlutterActivity() {
                 "httpGet" -> {
                     val url = call.arguments as? String ?: ""
                     executor.execute {
-                        try {
-                            val conn = URL(url).openConnection() as HttpURLConnection
-                            conn.connectTimeout = 7000
-                            conn.readTimeout = 10000
-                            conn.setRequestProperty("User-Agent", "xlib-android")
-                            conn.instanceFollowRedirects = true
-                            val code = conn.responseCode
-                            android.util.Log.e("httpGet", "url=$url code=$code")
+                        var conn: HttpURLConnection? = null
+                        val payload: ByteArray? = try {
+                            val next = URL(url).openConnection() as HttpURLConnection
+                            conn = next
+                            next.connectTimeout = 7000
+                            next.readTimeout = 10000
+                            next.setRequestProperty("User-Agent", "xlib-android")
+                            next.instanceFollowRedirects = true
+                            val code = next.responseCode
+                            android.util.Log.d("httpGet", "url=$url code=$code")
                             if (code == 200) {
-                                val bytes = conn.inputStream.readBytes()
-                                android.util.Log.e("httpGet", "ok len=${bytes.size}")
-                                result.success(bytes)
+                                val bytes = next.inputStream.readBytes()
+                                android.util.Log.d("httpGet", "ok len=${bytes.size}")
+                                bytes
                             } else {
-                                result.success(null)
+                                null
                             }
-                            conn.disconnect()
                         } catch (e: Exception) {
-                            android.util.Log.e("httpGet", "fail url=$url : ${e.javaClass.simpleName} ${e.message}")
-                            result.success(null)
+                            android.util.Log.w("httpGet", "fail url=$url : ${e.javaClass.simpleName} ${e.message}")
+                            null
+                        } finally {
+                            conn?.disconnect()
                         }
+                        runOnUiThread { result.success(payload) }
                     }
                 }
                 "pickBookFile" -> pickBookFile(result)
@@ -168,7 +179,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun loadRecords() {
+    private fun loadRecords() = synchronized(records) {
         if (restored) return
         val saved = runCatching { JSONArray(prefs.getString("downloads", "[]")) }.getOrElse { JSONArray() }
         for (i in 0 until saved.length()) {
@@ -189,10 +200,32 @@ class MainActivity : FlutterActivity() {
                 .forEach { records.remove(it.getString("id")) }
         }
         restored = true
-        saveRecords()
+        saveRecordsLocked()
     }
-    private fun saveRecords() = synchronized(records) {
+    private fun saveRecordsLocked() {
         prefs.edit().putString("downloads", JSONArray(records.values.toList()).toString()).apply()
+    }
+    private fun saveRecords() = synchronized(records) { saveRecordsLocked() }
+    private fun snapshotDownloadsJson(): String = synchronized(records) {
+        JSONArray(records.values.toList()).toString()
+    }
+    private fun updateRecord(id: String, save: Boolean = true, block: JSONObject.() -> Unit): Boolean = synchronized(records) {
+        val record = records[id] ?: return false
+        record.apply(block)
+        if (save) saveRecordsLocked()
+        true
+    }
+    private fun recordStatus(id: String): String? = synchronized(records) { records[id]?.optString("status") }
+    private fun recordString(id: String, key: String): String = synchronized(records) { records[id]?.optString(key) ?: "" }
+    private fun recordLong(id: String, key: String): Long = synchronized(records) { records[id]?.optLong(key) ?: 0L }
+    private fun deleteCreatedUri(uri: Uri?) {
+        if (uri == null) return
+        try {
+            if (uri.authority == MediaStore.AUTHORITY) contentResolver.delete(uri, null, null)
+            else DocumentsContract.deleteDocument(contentResolver, uri)
+        } catch (_: Exception) {
+            runCatching { contentResolver.delete(uri, null, null) }
+        }
     }
     private fun directoryLabel(): String = prefs.getString("directoryLabel", null)
         ?: "Download/Books"
@@ -203,24 +236,33 @@ class MainActivity : FlutterActivity() {
     private fun startDownload(args: Map<*, *>, result: MethodChannel.Result) {
         val bookJson = JSONObject(args["book"] as? String ?: "{}")
         val bookId = bookJson.optString("id")
-        val matching = records.values.filter {
-            bookId.isNotBlank() && it.optJSONObject("book")?.optString("id") == bookId
-        }
-        if (matching.any { it.optString("status") in setOf("queued", "running", "paused") }) {
-            result.error("already_downloading", "这本书已经在下载队列中", null)
-            return
-        }
-        val retry = matching.firstOrNull { it.optString("status") == "failed" }
-        val id = retry?.getString("id") ?: UUID.randomUUID().toString()
         val title = args["title"] as? String ?: "图书"
         val fileName = args["fileName"] as? String ?: "book.bin"
         val url = args["url"] as? String ?: ""
-        val obj = JSONObject().apply {
-            put("id", id); put("title", title); put("status", "queued"); put("uri", "")
-            put("error", ""); put("fileName", fileName); put("received", 0); put("total", 0)
-            put("origin",args["origin"]); put("created", System.currentTimeMillis()); put("book", bookJson); put("path", "")
+        val id = synchronized(records) {
+            val matching = records.values.filter {
+                bookId.isNotBlank() && it.optJSONObject("book")?.optString("id") == bookId
+            }
+            if (matching.any { it.optString("status") in setOf("queued", "running", "paused") }) {
+                null
+            } else {
+                val retry = matching.firstOrNull { it.optString("status") == "failed" }
+                val nextId = retry?.getString("id") ?: UUID.randomUUID().toString()
+                val obj = JSONObject().apply {
+                    put("id", nextId); put("title", title); put("status", "queued"); put("uri", "")
+                    put("error", ""); put("fileName", fileName); put("received", 0); put("total", 0)
+                    put("origin", args["origin"]); put("created", System.currentTimeMillis()); put("book", bookJson); put("path", "")
+                }
+                records[nextId] = obj
+                saveRecordsLocked()
+                nextId
+            }
         }
-        records[id] = obj; saveRecords(); result.success(null)
+        if (id == null) {
+            result.error("already_downloading", "这本书已经在下载队列中", null)
+            return
+        }
+        result.success(null)
         val pending = PendingDownload(id, url, fileName, args["headers"] as? Map<*, *>)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -242,25 +284,26 @@ class MainActivity : FlutterActivity() {
         if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             queued.forEach { task -> executor.execute { performDownload(task.id, task.url, task.fileName, task.headers) } }
         } else {
-            queued.forEach { task ->
-                records[task.id]?.apply { put("status", "failed"); put("error", "需要允许存储权限才能保存到 Download/Books") }
+            synchronized(records) {
+                queued.forEach { task ->
+                    records[task.id]?.apply { put("status", "failed"); put("error", "需要允许存储权限才能保存到 Download/Books") }
+                }
+                saveRecordsLocked()
             }
-            saveRecords()
         }
     }
-    private fun cancelDownload(id: String) { records.remove(id); saveRecords() }
+    private fun cancelDownload(id: String) = synchronized(records) { records.remove(id); saveRecordsLocked() }
     private fun setDownloadState(id: String, state: String) {
-        records[id]?.put("status", state); saveRecords()
+        updateRecord(id) { put("status", state) }
     }
     private fun performDownload(id: String, urlString: String, fileName: String, rawHeaders: Map<*, *>?, attempt: Int = 0) {
-        val record = records[id] ?: return
+        if (recordStatus(id) == null) return
         var createdUri: Uri? = null
         var connection: HttpURLConnection? = null
         try {
-            while (records[id]?.optString("status") == "paused") Thread.sleep(250)
-            if (!records.containsKey(id)) return
-            record.put("status", "running"); record.put("error", ""); record.put("received", 0); saveRecords()
-            val origin = Uri.parse(record.optString("origin"))
+            while (recordStatus(id) == "paused") Thread.sleep(250)
+            if (!updateRecord(id) { put("status", "running"); put("error", ""); put("received", 0) }) return
+            val origin = Uri.parse(recordString(id, "origin"))
             var targetUrl = Uri.parse(urlString)
             var redirectCount = 0
             while (true) {
@@ -282,7 +325,7 @@ class MainActivity : FlutterActivity() {
             val conn = requireNotNull(connection)
             if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP ${conn.responseCode}：下载链接不可用，请重新获取链接或切换线路")
             val total = conn.contentLengthLong
-            record.put("total", if (total > 0) total else 0); saveRecords()
+            updateRecord(id) { put("total", if (total > 0) total else 0) }
             val tree = directoryUri(); var outputUri: Uri? = null; var local: File? = null
             if (tree != null) {
                 // 建文件前先删同名（含上次失败留下的 0 字节 / 半截文件），
@@ -334,7 +377,7 @@ class MainActivity : FlutterActivity() {
                 outputUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("无法创建 Download/Books 文件")
                 createdUri = outputUri
-                record.put("displayPath", "Download/Books/$fileName")
+                updateRecord(id, save = false) { put("displayPath", "Download/Books/$fileName") }
             }
             if (outputUri == null) {
                 val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Books")
@@ -346,9 +389,11 @@ class MainActivity : FlutterActivity() {
                     target = File(dir, "${original.nameWithoutExtension} (${suffix++}).${original.extension}")
                 }
                 local = target
-                record.put("fileName", target.name)
-                record.put("path", local.absolutePath)
-                outputUri = FileProvider.getUriForFile(this, "dev.bookisle.bookisle.fileprovider", local)
+                updateRecord(id, save = false) {
+                    put("fileName", target.name)
+                    put("path", local.absolutePath)
+                }
+                outputUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", local)
                 createdUri = outputUri
             }
             if (createdUri == null) createdUri = outputUri
@@ -357,21 +402,22 @@ class MainActivity : FlutterActivity() {
                 val buffer = ByteArray(256 * 1024); var received = 0L
                 var lastSaved = System.currentTimeMillis()
                 while (true) {
-                    if (!records.containsKey(id) || records[id]?.optString("status") == "cancelled") throw InterruptedException("cancelled")
-                    while (records[id]?.optString("status") == "paused") {
+                    val status = recordStatus(id)
+                    if (status == null || status == "cancelled") throw InterruptedException("cancelled")
+                    while (recordStatus(id) == "paused") {
                         Thread.sleep(250)
                     }
-                    if (!records.containsKey(id)) throw InterruptedException("cancelled")
+                    if (recordStatus(id) == null) throw InterruptedException("cancelled")
                     val count = input.read(buffer); if (count < 0) break
                     output.write(buffer, 0, count); received += count
                     val now = System.currentTimeMillis()
-                    if (received - record.optLong("received") >= 1024 * 1024 || now - lastSaved >= 1000) {
-                        records[id]?.put("received", received); saveRecords(); lastSaved = now
+                    if (received - recordLong(id, "received") >= 1024 * 1024 || now - lastSaved >= 1000) {
+                        updateRecord(id) { put("received", received) }; lastSaved = now
                     }
                 }
                 if (received == 0L) throw java.io.EOFException("下载文件为空")
                 if (total > 0 && received != total) throw java.io.EOFException("下载中断，文件不完整")
-                record.put("received", received)
+                updateRecord(id, save = false) { put("received", received) }
             } }
             val finalUri = outputUri ?: throw IllegalStateException("下载文件位置不可用")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && finalUri.authority == MediaStore.AUTHORITY) {
@@ -379,35 +425,39 @@ class MainActivity : FlutterActivity() {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }, null, null)
             }
-            record.put("received", if (total > 0) total else record.optLong("received"))
-            record.put("status", "complete"); record.put("uri", finalUri.toString()); saveRecords()
+            updateRecord(id) {
+                put("received", if (total > 0) total else optLong("received"))
+                put("status", "complete")
+                put("uri", finalUri.toString())
+            }
         } catch (e: InterruptedException) {
-            try {
-                createdUri?.let { contentResolver.delete(it, null, null) }
-                record.optString("path").takeIf { it.isNotEmpty() }?.let { File(it).delete() }
-            } catch (_: Exception) { }
-            record.put("status", "cancelled"); record.put("error", "已取消"); saveRecords()
+            deleteCreatedUri(createdUri)
+            recordString(id, "path").takeIf { it.isNotEmpty() }?.let { runCatching { File(it).delete() } }
+            updateRecord(id) { put("status", "cancelled"); put("error", "已取消") }
         }
         catch (e: Exception) {
-            try {
-                createdUri?.let { contentResolver.delete(it, null, null) }
-                record.optString("path").takeIf { it.isNotEmpty() }?.let { File(it).delete() }
-            } catch (_: Exception) { }
+            deleteCreatedUri(createdUri)
+            recordString(id, "path").takeIf { it.isNotEmpty() }?.let { runCatching { File(it).delete() } }
             connection?.disconnect()
-            if (!records.containsKey(id)) return
+            if (recordStatus(id) == null) return
             if ((e is java.net.SocketException || e is java.net.SocketTimeoutException ||
                     e is java.net.UnknownHostException || e is java.io.EOFException) && attempt < 3) {
-                record.put("error", "网络中断，${5 * (attempt + 1)} 秒后自动重新下载（${attempt + 1}/3）")
-                record.put("received", 0); saveRecords()
+                updateRecord(id) {
+                    put("error", "网络中断，${5 * (attempt + 1)} 秒后自动重新下载（${attempt + 1}/3）")
+                    put("received", 0)
+                }
                 var remaining = 5 * (attempt + 1) * 4
                 while (remaining > 0) {
-                    if (!records.containsKey(id)) return
+                    val status = recordStatus(id) ?: return
                     Thread.sleep(250)
-                    if (record.optString("status") != "paused") remaining--
+                    if (status != "paused") remaining--
                 }
                 performDownload(id, urlString, fileName, rawHeaders, attempt + 1)
             } else {
-                record.put("status", "failed"); record.put("error", "${e.message ?: "下载失败"}；可点重试重新获取链接，或在侧边栏检测线路"); saveRecords()
+                updateRecord(id) {
+                    put("status", "failed")
+                    put("error", "${e.message ?: "下载失败"}；可点重试重新获取链接，或在侧边栏检测线路")
+                }
             }
         } finally {
             connection?.disconnect()
@@ -418,22 +468,17 @@ class MainActivity : FlutterActivity() {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
     private fun removeRecord(id: String, deleteFile: Boolean) {
-        val record = records[id]
-        if (deleteFile && record != null) {
-            val path = record.optString("path")
+        val (path, rawUri) = synchronized(records) {
+            val record = records.remove(id)
+            saveRecordsLocked()
+            Pair(record?.optString("path") ?: "", record?.optString("uri") ?: "")
+        }
+        if (deleteFile) {
             try {
                 if (path.isNotEmpty()) File(path).delete()
-                else {
-                    val rawUri = record.optString("uri")
-                    if (rawUri.isNotEmpty()) {
-                        val uri = Uri.parse(rawUri)
-                        if (uri.authority == MediaStore.AUTHORITY) contentResolver.delete(uri, null, null)
-                        else DocumentsContract.deleteDocument(contentResolver, uri)
-                    }
-                }
+                else if (rawUri.isNotEmpty()) deleteCreatedUri(Uri.parse(rawUri))
             } catch (_: Exception) { }
         }
-        records.remove(id); saveRecords()
     }
     // 调起系统安装界面；返回 false 表示需要先允许「安装未知应用」。
     private fun installApk(path: String, result: MethodChannel.Result) {
@@ -553,39 +598,78 @@ class MainActivity : FlutterActivity() {
         }
     } catch (_: Exception) { null }
 
-    // ── 微信读书登录凭据：AES-GCM 加密后存进私有 prefs，密钥留在 AndroidKeyStore ──
-    private fun wereadKey(): SecretKey {
+    // ── 登录凭据：AES-GCM 加密后存进私有 prefs，密钥留在 AndroidKeyStore ──
+    private fun aesKey(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(WEREAD_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
-            KeyGenParameterSpec.Builder(WEREAD_KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .build()
         )
         return generator.generateKey()
     }
+    private fun encryptWithKeyStore(alias: String, value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, aesKey(alias))
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+    }
+    private fun decryptWithKeyStore(alias: String, raw: String): String {
+        val bytes = Base64.decode(raw, Base64.NO_WRAP)
+        val iv = bytes.copyOfRange(0, 12)
+        val payload = bytes.copyOfRange(12, bytes.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, aesKey(alias), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(payload), Charsets.UTF_8)
+    }
+    private fun readZlibSession(): String? {
+        val encrypted = prefs.getString("sessionEncrypted", null)
+        if (encrypted != null) {
+            return try {
+                decryptWithKeyStore(ZLIB_KEY_ALIAS, encrypted)
+            } catch (_: Exception) {
+                prefs.edit().remove("sessionEncrypted").apply()
+                null
+            }
+        }
+        // 兼容旧版明文 session：读到后自动迁移为加密存储并清除明文。
+        val legacy = prefs.getString("session", null) ?: return null
+        writeZlibSession(legacy)
+        return legacy
+    }
+    private fun writeZlibSession(value: String?) {
+        if (value == null) {
+            prefs.edit().remove("session").remove("sessionEncrypted").apply()
+            runCatching {
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
+            return
+        }
+        try {
+            val encoded = encryptWithKeyStore(ZLIB_KEY_ALIAS, value)
+            prefs.edit().putString("sessionEncrypted", encoded).remove("session").apply()
+        } catch (_: Exception) {
+            // 极少数异常 ROM KeyStore 不可用时回退保存，避免登录完全失效。
+            prefs.edit().putString("session", value).remove("sessionEncrypted").apply()
+        }
+    }
     private fun readWereadSession(): String? {
         val raw = prefs.getString("wereadSession", null) ?: return null
         return try {
-            val bytes = Base64.decode(raw, Base64.NO_WRAP)
-            val iv = bytes.copyOfRange(0, 12)
-            val payload = bytes.copyOfRange(12, bytes.size)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, wereadKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(payload), Charsets.UTF_8)
-        } catch (e: Exception) {
+            decryptWithKeyStore(WEREAD_KEY_ALIAS, raw)
+        } catch (_: Exception) {
             // 密钥被系统清除（换机、重置生物识别）后旧密文无法解开，按未连接处理。
             prefs.edit().remove("wereadSession").apply()
             null
         }
     }
     private fun writeWereadSession(value: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, wereadKey())
-        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        val bytes = cipher.iv + encrypted
-        prefs.edit().putString("wereadSession", Base64.encodeToString(bytes, Base64.NO_WRAP)).apply()
+        val encoded = encryptWithKeyStore(WEREAD_KEY_ALIAS, value)
+        prefs.edit().putString("wereadSession", encoded).apply()
     }
 }

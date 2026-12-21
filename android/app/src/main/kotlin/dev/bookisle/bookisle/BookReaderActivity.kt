@@ -25,6 +25,7 @@ class BookReaderActivity : Activity() {
     private lateinit var previous: Button
     private lateinit var next: Button
     private var pdf: PdfRenderer? = null
+    private var pdfFd: ParcelFileDescriptor? = null
     private var zip: ZipFile? = null
     private var chapters = emptyList<String>()
     private var index = 0
@@ -75,7 +76,9 @@ class BookReaderActivity : Activity() {
         worker.execute {
             try {
                 if (intent.getStringExtra("format") == "PDF") {
-                    pdf = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+                    val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    pdfFd = fd
+                    pdf = PdfRenderer(fd)
                     count = pdf!!.pageCount
                 } else {
                     zip = ZipFile(file)
@@ -84,14 +87,33 @@ class BookReaderActivity : Activity() {
                 }
                 require(count > 0)
                 runOnUiThread { if (!isDestroyed && !isFinishing) render((state?.getInt("page") ?: 0).coerceIn(0, count - 1)) }
-            } catch (_: Exception) { showError("无法读取此书，文件可能损坏、加密或格式不受支持。") }
+            } catch (_: Exception) {
+                runCatching { pdf?.close(); pdf = null }
+                runCatching { pdfFd?.close(); pdfFd = null }
+                runCatching { zip?.close(); zip = null }
+                showError("无法读取此书，文件可能损坏、加密或格式不受支持。")
+            }
         }
     }
 
     private fun entryText(archive: ZipFile, name: String): String {
         val entry = requireNotNull(archive.getEntry(name))
-        require(entry.size in 1..4_194_304)
-        return archive.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val limit = 4_194_304
+        if (entry.size > limit.toLong()) throw IllegalArgumentException("chapter too large")
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        archive.getInputStream(entry).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > limit) throw IllegalArgumentException("chapter too large")
+                out.write(buf, 0, read)
+            }
+        }
+        require(total > 0)
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun readSpine(archive: ZipFile): List<String> {
@@ -160,7 +182,12 @@ class BookReaderActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) { out.putInt("page",index); super.onSaveInstanceState(out) }
     override fun onDestroy() {
         val remove = !isChangingConfigurations
-        worker.execute { pdf?.close(); zip?.close(); if (remove && ::file.isInitialized && file.parentFile?.canonicalPath == File(cacheDir,"read-preview").canonicalPath) file.delete() }
+        worker.execute {
+            runCatching { pdf?.close() }
+            runCatching { pdfFd?.close() }
+            runCatching { zip?.close() }
+            if (remove && ::file.isInitialized && file.parentFile?.canonicalPath == File(cacheDir,"read-preview").canonicalPath) file.delete()
+        }
         worker.shutdown()
         super.onDestroy()
     }

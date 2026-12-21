@@ -6,6 +6,7 @@
     <application
         android:label="xlib"
         android:name="${applicationName}"
+        android:allowBackup="false"
         android:icon="@drawable/xlib_logo">
         <activity
             android:name=".MainActivity"

@@ -3380,10 +3380,10 @@ Future<void> showBookDetails(
   ReaderController c,
   Book initial,
 ) async {
-  // 未登录时看不了详情（服务端要求登录），先引导登录。
+  // 未登录时看不了详情（服务端要求登录），先引导登录；登录成功后直接继续打开详情。
   if (!c.loggedIn) {
-    await showLogin(context, c);
-    return;
+    final ok = await showLogin(context, c);
+    if (!ok || !c.loggedIn || !context.mounted) return;
   }
   await showModalBottomSheet<void>(
     context: context,
@@ -3422,30 +3422,24 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
       final detailed = await widget.controller.details(widget.initial);
       if (!mounted) return;
       setState(() => book = detailed);
-      // 详情接口内部可能因 hash 不匹配换了书的版本，评论数会丢。
-      // 这里用「详情返回的 hash」和「原始搜索结果的 hash」都试一次。
-      if (book.commentCount == 0) {
-        final hashes = <String>[
-          if (book.hash.isNotEmpty) book.hash,
-          if (widget.initial.hash.isNotEmpty &&
-              widget.initial.hash != book.hash)
-            widget.initial.hash,
-        ];
-        for (final h in hashes) {
-          try {
-            final probe = Book.fromJson({...book.toJson(), 'hash': h});
-            final c = await widget.controller.bookComments(probe);
-            if (c.total > 0) {
-              if (mounted) {
-                book = Book.fromJson({
-                  ...book.toJson(),
-                  'commentCount': c.total,
-                });
-              }
-              break;
-            }
-          } catch (_) {}
-        }
+      // 详情接口已用 book.hash 拉过一次 HTML；只有内部因 hash 不匹配换了版本时，
+      // 才补查一次原始搜索结果的 hash，避免对同一个 hash 重复发请求。
+      if (book.commentCount == 0 &&
+          widget.initial.hash.isNotEmpty &&
+          widget.initial.hash != book.hash) {
+        try {
+          final probe = Book.fromJson({
+            ...book.toJson(),
+            'hash': widget.initial.hash,
+          });
+          final c = await widget.controller.bookComments(probe);
+          if (c.total > 0 && mounted) {
+            book = Book.fromJson({
+              ...book.toJson(),
+              'commentCount': c.total,
+            });
+          }
+        } catch (_) {}
       }
     } catch (e) {
       error = '$e';
@@ -3458,7 +3452,7 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
   Future<void> _addToBooklist(BuildContext context) async {
     final c = widget.controller;
     if (c.myBooklistPage == null) await c.loadMyBooklists();
-    if (!mounted) return;
+    if (!mounted || !context.mounted) return;
     final lists = c.myBooklistPage?.lists ?? const <Booklist>[];
     if (lists.isEmpty) {
       c.say('还没有书单，请先在「书单」页新建');

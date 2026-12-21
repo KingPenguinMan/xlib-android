@@ -37,6 +37,7 @@ class WebViewPage extends StatefulWidget {
 class _WebViewPageState extends State<WebViewPage> {
   InAppWebViewController? _controller;
   bool _cookiesReady = false;
+  double _progress = 0;
 
   @override
   void initState() {
@@ -70,54 +71,82 @@ class _WebViewPageState extends State<WebViewPage> {
     }
   }
 
+  Future<void> _handleBack() async {
+    final ctrl = _controller;
+    if (ctrl != null && await ctrl.canGoBack()) {
+      await ctrl.goBack();
+      return;
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title.isEmpty ? '网页' : widget.title),
-        actions: [
-          IconButton(
-            tooltip: '刷新',
-            icon: const Icon(Icons.refresh),
-            onPressed: () => _controller?.reload(),
-          ),
-        ],
-      ),
-      body: !_cookiesReady
-          ? const Center(child: CircularProgressIndicator())
-          : InAppWebView(
-              initialUrlRequest: URLRequest(url: WebUri(widget.url)),
-              initialSettings: InAppWebViewSettings(
-                javaScriptEnabled: true,
-                transparentBackground: false,
-                useShouldOverrideUrlLoading: false,
-                supportZoom: false,
-                useShouldInterceptRequest: widget.logRequests,
-              ),
-              shouldInterceptRequest: (controller, request) async {
-                if (widget.logRequests) {
-                  final u = request.url.toString();
-                  if (!u.contains('.css') &&
-                      !u.contains('.js') &&
-                      !u.contains('.png') &&
-                      !u.contains('.jpg') &&
-                      !u.contains('.svg') &&
-                      !u.contains('.woff')) {
-                    print('[req] $u');
-                  }
-                }
-                return null;
-              },
-              onWebViewCreated: (controller) {
-                _controller = controller;
-              },
-              onLoadStop: (controller, url) async {
-                final js = widget.onLoadJs;
-                if (js != null && js.isNotEmpty) {
-                  await controller.evaluateJavascript(source: js);
-                }
-              },
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_handleBack());
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.title.isEmpty ? '网页' : widget.title),
+          actions: [
+            IconButton(
+              tooltip: '刷新',
+              icon: const Icon(Icons.refresh),
+              onPressed: () => _controller?.reload(),
             ),
+          ],
+          bottom: _cookiesReady && _progress > 0 && _progress < 1
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(2),
+                  child: LinearProgressIndicator(
+                    value: _progress,
+                    minHeight: 2,
+                  ),
+                )
+              : null,
+        ),
+        body: !_cookiesReady
+            ? const Center(child: CircularProgressIndicator())
+            : InAppWebView(
+                initialUrlRequest: URLRequest(url: WebUri(widget.url)),
+                initialSettings: InAppWebViewSettings(
+                  javaScriptEnabled: true,
+                  transparentBackground: false,
+                  useShouldOverrideUrlLoading: false,
+                  supportZoom: false,
+                  useShouldInterceptRequest: widget.logRequests,
+                ),
+                shouldInterceptRequest: (controller, request) async {
+                  if (widget.logRequests) {
+                    final u = request.url.toString();
+                    if (!u.contains('.css') &&
+                        !u.contains('.js') &&
+                        !u.contains('.png') &&
+                        !u.contains('.jpg') &&
+                        !u.contains('.svg') &&
+                        !u.contains('.woff')) {
+                      debugPrint('[req] $u');
+                    }
+                  }
+                  return null;
+                },
+                onWebViewCreated: (controller) {
+                  _controller = controller;
+                },
+                onProgressChanged: (_, progress) {
+                  if (mounted) setState(() => _progress = progress / 100.0);
+                },
+                onLoadStop: (controller, url) async {
+                  if (mounted && _progress < 1) setState(() => _progress = 1);
+                  final js = widget.onLoadJs;
+                  if (js != null && js.isNotEmpty) {
+                    await controller.evaluateJavascript(source: js);
+                  }
+                },
+              ),
+      ),
     );
   }
 }

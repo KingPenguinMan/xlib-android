@@ -419,12 +419,15 @@ class _LoginSheetState extends State<LoginSheet> {
               ),
             ),
             const SizedBox(height: 12),
-            TextButton.icon(
-              onPressed: busy
-                  ? null
-                  : () => showRoutes(context, widget.controller),
-              icon: const Icon(Icons.lan_outlined, size: 17),
-              label: Text('当前线路：${widget.controller.host}'),
+            AnimatedBuilder(
+              animation: widget.controller,
+              builder: (context, _) => TextButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => showRoutes(context, widget.controller),
+                icon: const Icon(Icons.lan_outlined, size: 17),
+                label: Text('当前线路：${widget.controller.host}'),
+              ),
             ),
             const SizedBox(height: 12),
             TextFormField(

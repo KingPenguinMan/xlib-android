@@ -957,7 +957,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _notice() {
     if (!mounted) return;
     // 搜索页里点「去连接」也会切到这个 tab，同样要按需构建。
-    if (c.selectedTab == 2 && !_wereadVisited) {
+    if (c.selectedTab == 3 && !_wereadVisited) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_wereadVisited) {
           setState(() => _wereadVisited = true);

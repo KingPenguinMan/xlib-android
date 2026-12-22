@@ -977,9 +977,19 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     });
   }
 
+  DateTime? _pausedAt;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(c.refreshDownloads());
+    if (state == AppLifecycleState.paused) {
+      _pausedAt = DateTime.now();
+    } else if (state == AppLifecycleState.resumed) {
+      final away = _pausedAt == null
+          ? Duration.zero
+          : DateTime.now().difference(_pausedAt!);
+      _pausedAt = null;
+      unawaited(c.onAppResumed(checkRoute: away >= const Duration(seconds: 25)));
+    }
   }
 
   @override

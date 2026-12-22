@@ -626,13 +626,25 @@ Future<void> showRoutes(
                       const SizedBox(height: 4),
                       Text(
                         c.probing
-                            ? '正在逐条检查可用性…'
-                            : '${c.healthyCount} 条可用 · 以当前网络实测为准',
+                            ? '正在并发检查可用性…'
+                            : c.healthyCount > c.availableRouteCount
+                            ? '${c.availableRouteCount} 条立即可用 · ${c.healthyCount - c.availableRouteCount} 条波动暂避中'
+                            : '${c.healthyCount} 条可用 · 失败自动暂避并切换',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
                   ),
                 ),
+                if (c.healthyCount > 1)
+                  IconButton(
+                    tooltip: '换一条可用线路',
+                    icon: const Icon(Icons.swap_horiz_rounded),
+                    onPressed: c.probing
+                        ? null
+                        : () => guarded(context, () async {
+                            await c.switchToNextRoute();
+                          }),
+                  ),
                 IconButton(
                   tooltip: '添加线路',
                   icon: const Icon(Icons.add_rounded),
@@ -719,8 +731,8 @@ Future<void> showRoutes(
             padding: const EdgeInsets.all(24),
             child: Text(
               c.automatic
-                  ? '优先选择响应较快的可用线路，读取失败时自动尝试其他可用线路。'
-                  : '点击下方线路固定使用。手动模式不会自行切换线路。',
+                  ? '优先保持当前稳定线路，波动失败时自动暂避并切换到其他可用线路；全部不可用时会自动重测。'
+                  : '点击下方线路固定使用；若该线路暂时断连仍会自动尝试备用线路。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
@@ -733,13 +745,19 @@ Future<void> showRoutes(
               itemBuilder: (context, index) {
                 final r = c.routes[index];
                 final chosen = c.activeOrigin == r.effectiveOrigin;
-                final color = r.usable
+                final cooling = r.coolingDown;
+                final color = r.availableNow
                     ? Theme.of(context).colorScheme.primary
+                    : cooling
+                    ? Theme.of(context).colorScheme.tertiary
                     : r.status == RouteStatus.failed ||
                           r.status == RouteStatus.blocked ||
                           r.status == RouteStatus.timeout
                     ? Theme.of(context).colorScheme.error
                     : Theme.of(context).colorScheme.outline;
+                final subtitle = cooling
+                    ? '${r.detail} · 约 ${r.cooldownRemainingSeconds} 秒后恢复'
+                    : r.detail;
                 return Card(
                   child: ListTile(
                     contentPadding: const EdgeInsets.symmetric(
@@ -753,8 +771,10 @@ Future<void> showRoutes(
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : Icon(
-                            r.usable
+                            r.availableNow
                                 ? Icons.check_circle_outline
+                                : cooling
+                                ? Icons.pause_circle_outline
                                 : Icons.language_rounded,
                             color: color,
                           ),
@@ -767,7 +787,7 @@ Future<void> showRoutes(
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
-                      r.detail,
+                      subtitle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: color),

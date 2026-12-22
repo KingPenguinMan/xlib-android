@@ -433,19 +433,22 @@ class ReaderController extends ChangeNotifier {
         final uri = parseRoute(value);
         if (uri != null) api.customOrigins.add(uri.origin);
       }
+      for (final value
+          in (settings['discoveredHosts'] as List? ?? []).whereType<String>()) {
+        final host = value.trim().toLowerCase();
+        if (LibraryApi.isValidDiscoveredHost(host)) {
+          discoveredHosts.add(host);
+        }
+      }
       hideGroupInvite = settings['hideGroupInvite'] == true;
       hideUpdatePrompt = settings['hideUpdatePrompt'] == true;
       version = await native.appVersion();
       automatic = settings['automatic'] != false;
-      final savedOrigin = textValue(settings['origin']);
-      if (savedOrigin.isNotEmpty &&
-          trustedOrigin(Uri.parse(savedOrigin), api.customOrigins))
-        activeOrigin = savedOrigin;
       theme = ThemeMode.values.firstWhere(
         (t) => t.name == settings['theme'],
         orElse: () => ThemeMode.system,
       );
-      // 先恢复已安装补丁，补丁字体也要参与字体白名单与恢复。
+      // 先恢复已安装补丁（含线路补丁和字体补丁），再校验上次保存的线路。
       final installed = settings['installedPatches'];
       if (installed is Map) {
         for (final entry in installed.entries) {
@@ -455,6 +458,13 @@ class ReaderController extends ChangeNotifier {
         }
       }
       _applyPatchEffects();
+      final savedOrigin = textValue(settings['origin']);
+      final savedUri = Uri.tryParse(savedOrigin);
+      if (savedUri != null &&
+          savedOrigin.isNotEmpty &&
+          trustedOrigin(savedUri, api.customOrigins)) {
+        activeOrigin = savedOrigin;
+      }
       // 恢复用户导入的本地字体元数据（文件在字体目录里，后续统一校验）。
       final imported = settings['importedFonts'];
       if (imported is List) {
@@ -583,6 +593,7 @@ class ReaderController extends ChangeNotifier {
     'downloadHandleX': downloadHandleAlignment.x,
     'downloadHandleY': downloadHandleAlignment.y,
     'customOrigins': api.customOrigins.toList(),
+    'discoveredHosts': discoveredHosts.toList(),
     'hideGroupInvite': hideGroupInvite,
     'hideUpdatePrompt': hideUpdatePrompt,
     'automatic': automatic,
@@ -1337,61 +1348,134 @@ class ReaderController extends ChangeNotifier {
     await persist();
   }
 
+  DateTime? _lastAutoReprobeAt;
+
+  /// 当前真正可用且不在熔断冷却期的线路数。
+  int get availableRouteCount => routes
+      .where((r) => r.availableNow)
+      .map((r) => r.effectiveOrigin)
+      .toSet()
+      .length;
+
+  RouteInfo? _findRoute(String origin) {
+    for (final r in routes) {
+      if (r.effectiveOrigin == origin || r.origin == origin) return r;
+    }
+    return null;
+  }
+
+  void _recordRouteSuccess(String origin, int elapsedMs) {
+    final route = _findRoute(origin);
+    if (route != null) {
+      route.markSuccess(elapsedMs);
+    }
+  }
+
+  void _recordRouteFailure(String origin, String reason) {
+    final route = _findRoute(origin);
+    if (route != null) {
+      route.markFailure(reason);
+      changed();
+    }
+  }
+
   Future<void> probeRoutes() =>
       _probeFuture ??= _probeAll().whenComplete(() => _probeFuture = null);
   Future<void> _probeAll() async {
     probing = true;
     final first = _firstRoute = Completer<void>();
     final previous = activeOrigin;
-    try {
-      final uri = Uri.tryParse(previous);
-      final seed = uri != null && trustedOrigin(uri, api.customOrigins)
-          ? previous
-          : 'https://${knownHosts.first}';
-      await api.refreshDomains(seed);
-    } catch (_) {
-      // Continue with cached built-in and custom routes if discovery fails.
+    // 清理旧连接池，避免网络切换后继续复用已失效的 Keep-Alive 套接字。
+    api.resetConnections();
+    // 去掉原先启动时单一种子 8 秒串行阻塞：直接并发探测，
+    // 每条测通的线路会自动从 /eapi/info/domains 收割最新活跃镜像并补测。
+    final seenOrigins = <String>{};
+    final hosts = <String>[];
+    void addOrigin(String o) {
+      if (o.isNotEmpty && seenOrigins.add(o)) hosts.add(o);
     }
-    final hosts = [
-      for (final h in knownHosts) 'https://$h',
-      for (final h in patchHosts) 'https://$h',
-      for (final h in discoveredHosts) 'https://$h',
-      ...api.customOrigins,
-    ];
-    final preferred = previous;
-    if (hosts.remove(preferred)) hosts.insert(0, preferred);
+
+    if (previous.isNotEmpty) addOrigin(previous);
+    for (final o in api.customOrigins) {
+      addOrigin(o);
+    }
+    for (final h in patchHosts) {
+      addOrigin('https://$h');
+    }
+    for (final h in discoveredHosts) {
+      addOrigin('https://$h');
+    }
+    for (final h in knownHosts) {
+      addOrigin('https://$h');
+    }
+
     routes = hosts.map((origin) => RouteInfo(origin)).toList();
     changed();
-    var cursor = 0;
-    Future<void> worker() async {
-      while (cursor < routes.length) {
-        final index = cursor++;
-        routes[index].status = RouteStatus.testing;
-        routes[index].detail = '正在检测';
-        changed();
-        routes[index] = await api.probe(routes[index].origin);
-        if (!first.isCompleted &&
-            routes[index].usable &&
-            (automatic ||
-                routes[index].effectiveOrigin == activeOrigin ||
-                routes[index].origin == activeOrigin)) {
-          if (automatic) activeOrigin = routes[index].effectiveOrigin;
-          first.complete();
+
+    Future<void> runPool(int startIndex) async {
+      var cursor = startIndex;
+      Future<void> worker() async {
+        while (cursor < routes.length) {
+          final index = cursor++;
+          routes[index].status = RouteStatus.testing;
+          routes[index].detail = '正在检测';
+          changed();
+          routes[index] = await api.probe(routes[index].origin);
+          if (!first.isCompleted &&
+              routes[index].usable &&
+              (automatic ||
+                  routes[index].effectiveOrigin == activeOrigin ||
+                  routes[index].origin == activeOrigin)) {
+            if (automatic) activeOrigin = routes[index].effectiveOrigin;
+            first.complete();
+          }
+          changed();
         }
-        changed();
       }
+
+      final remaining = routes.length - startIndex;
+      if (remaining <= 0) return;
+      final concurrency = remaining < 6 ? remaining : 6;
+      await Future.wait(List.generate(concurrency, (_) => worker()));
     }
 
     try {
-      await Future.wait(List.generate(4, (_) => worker()));
+      await runPool(0);
+      // 若本轮探测从健康镜像发现了此前未知的新活跃域名，顺手补测并纳入可用池。
+      final extraStart = routes.length;
+      for (final h in discoveredHosts.toList()) {
+        final origin = 'https://$h';
+        if (seenOrigins.add(origin)) {
+          routes.add(RouteInfo(origin));
+        }
+      }
+      if (routes.length > extraStart) {
+        changed();
+        await runPool(extraStart);
+      }
+
       final usable = routes.where((r) => r.usable).toList()
         ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
-      if (automatic && usable.isNotEmpty)
-        activeOrigin = usable.first.effectiveOrigin;
+      if (automatic && usable.isNotEmpty) {
+        // 粘性切线：原线路仍然健康且延迟没有明显落后时保留原线路，
+        // 避免频繁跳线丢失已暖好的 Cookie / 防护验证令牌。
+        final prevRoute = usable
+            .where((r) => r.origin == previous || r.effectiveOrigin == previous)
+            .firstOrNull;
+        final fastest = usable.first;
+        if (prevRoute == null ||
+            (prevRoute.milliseconds > fastest.milliseconds + 400 &&
+                prevRoute.milliseconds > fastest.milliseconds * 1.5)) {
+          activeOrigin = fastest.effectiveOrigin;
+        } else {
+          activeOrigin = prevRoute.effectiveOrigin;
+        }
+      }
       if (!automatic) {
         for (final route in usable) {
-          if (route.origin == activeOrigin)
+          if (route.origin == activeOrigin) {
             activeOrigin = route.effectiveOrigin;
+          }
         }
       }
       final destinations = <String>{};
@@ -1417,8 +1501,7 @@ class ReaderController extends ChangeNotifier {
   Future<void> setAutomatic(bool enabled) async {
     automatic = enabled;
     if (enabled) {
-      final good = routes.where((r) => r.usable).toList()
-        ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
+      final good = _rankedUsableRoutes();
       if (good.isNotEmpty) activeOrigin = good.first.effectiveOrigin;
     }
     changed();
@@ -1427,86 +1510,186 @@ class ReaderController extends ChangeNotifier {
 
   Future<void> selectRoute(RouteInfo route) async {
     automatic = false;
+    route.failureCount = 0;
+    route.cooldownUntil = null;
     activeOrigin = route.effectiveOrigin;
     changed();
     await persist();
   }
 
+  /// 一键切换到下一条可用线路（当前线路发卡时快速换线，不必等超时）。
+  Future<bool> switchToNextRoute() async {
+    final others = _rankedUsableRoutes()
+        .where((r) => r.effectiveOrigin != activeOrigin)
+        .toList();
+    if (others.isEmpty) {
+      say('当前没有其他备用可用线路，请先重新检测');
+      return false;
+    }
+    if (activeOrigin.isNotEmpty) {
+      _recordRouteFailure(activeOrigin, '手动跳过');
+    }
+    final next = others.first;
+    activeOrigin = next.effectiveOrigin;
+    changed();
+    await persist();
+    say('已切换到 ${Uri.parse(activeOrigin).host}');
+    return true;
+  }
+
+  /// 应用从后台切回前台且离开一段时间后调用：清理旧连接池，并静默检查当前线路。
+  Future<void> onAppResumed({bool checkRoute = false}) async {
+    unawaited(refreshDownloads());
+    if (!checkRoute) return;
+    api.resetConnections();
+    if (probing || activeOrigin.isEmpty) return;
+    final current = activeOrigin;
+    try {
+      final result = await api.probe(current);
+      if (_disposed || activeOrigin != current) return;
+      if (result.usable) {
+        _recordRouteSuccess(current, result.milliseconds);
+      } else {
+        _recordRouteFailure(current, result.detail);
+        if (!probing) unawaited(probeRoutes());
+      }
+    } catch (_) {
+      if (!_disposed && !probing) unawaited(probeRoutes());
+    }
+  }
+
+  List<RouteInfo> _rankedUsableRoutes() {
+    final list = routes.where((r) => r.usable).toList();
+    list.sort((a, b) {
+      final cool = (a.coolingDown ? 1 : 0).compareTo(b.coolingDown ? 1 : 0);
+      if (cool != 0) return cool;
+      final fails = a.failureCount.compareTo(b.failureCount);
+      if (fails != 0) return fails;
+      return a.milliseconds.compareTo(b.milliseconds);
+    });
+    return list;
+  }
+
+  List<String> _candidateOrigins({Set<String> exclude = const {}}) {
+    final ordered = <String>[];
+    void add(String origin) {
+      if (origin.isNotEmpty && !exclude.contains(origin) && !ordered.contains(origin)) {
+        ordered.add(origin);
+      }
+    }
+
+    final activeRoute = _findRoute(activeOrigin);
+    if (activeOrigin.isNotEmpty && !(activeRoute?.coolingDown ?? false)) {
+      add(activeOrigin);
+    }
+    final ranked = _rankedUsableRoutes();
+    for (final r in ranked) {
+      if (!r.coolingDown) add(r.effectiveOrigin);
+    }
+    // 兜底：若所有可用线路都暂时在冷却期，仍把原线路与冷却中的线路附在末尾尽力尝试。
+    if (activeOrigin.isNotEmpty) add(activeOrigin);
+    for (final r in ranked) {
+      if (r.coolingDown) add(r.effectiveOrigin);
+    }
+    return ordered.take(5).toList();
+  }
+
   Future<void> ensureRoute() async {
-    if (probing && automatic && !(_firstRoute?.isCompleted ?? true))
+    if (probing && automatic && !(_firstRoute?.isCompleted ?? true)) {
       await _firstRoute?.future;
+    }
+    if (activeOrigin.isEmpty && ready && !probing) {
+      await probeRoutes();
+    }
     if (activeOrigin.isEmpty) throw const ApiException('请先检测并选择一条可用线路');
+  }
+
+  Future<T> _executeWithFailover<T>(
+    Future<T> Function(String origin) run, {
+    bool clearSessionOnNeedsLogin = false,
+  }) async {
+    await ensureRoute();
+    final tried = <String>{};
+    ApiException? last;
+
+    Future<T?> tryOrigins(List<String> candidates) async {
+      for (final origin in candidates) {
+        tried.add(origin);
+        final watch = Stopwatch()..start();
+        try {
+          final value = await run(origin);
+          watch.stop();
+          _recordRouteSuccess(origin, watch.elapsedMilliseconds);
+          if (origin != activeOrigin) {
+            activeOrigin = origin;
+            await persist();
+            say('已自动切换到 ${Uri.parse(origin).host}');
+          }
+          return value;
+        } on ApiException catch (e) {
+          watch.stop();
+          if (e.needsLogin && clearSessionOnNeedsLogin) {
+            session = null;
+            profileData = null;
+            historyPage = null;
+            await native.saveSession(null);
+            changed();
+            rethrow;
+          }
+          if (!e.retryable) rethrow;
+          _recordRouteFailure(origin, e.message);
+          last = e;
+        }
+      }
+      return null;
+    }
+
+    final firstResult = await tryOrigins(_candidateOrigins());
+    if (firstResult != null) return firstResult;
+
+    // 自动自愈：所有候选线路均失败时，若距离上次自动重测已超 20 秒，
+    // 自动重测一次最新可用线路并再尝试一次（切 Wi-Fi / 开代理后无需手动测速）。
+    final now = DateTime.now();
+    final canReprobe =
+        ready &&
+        !probing &&
+        (_lastAutoReprobeAt == null ||
+            now.difference(_lastAutoReprobeAt!) > const Duration(seconds: 20));
+    if (canReprobe) {
+      _lastAutoReprobeAt = now;
+      await probeRoutes();
+      final fresh = _candidateOrigins(exclude: tried);
+      if (fresh.isNotEmpty) {
+        final recovered = await tryOrigins(fresh.take(2).toList());
+        if (recovered != null) return recovered;
+      }
+    }
+
+    throw last ?? const ApiException('没有可用线路，请重新检测', retryable: true);
   }
 
   Future<T> read<T>(
     Future<T> Function(String origin, Session session) request,
   ) async {
     final savedSession = session;
-    if (savedSession == null)
+    if (savedSession == null) {
       throw const ApiException('请先登录账户', needsLogin: true);
-    await ensureRoute();
-    final alternatives = routes.where((r) => r.usable).toList()
-      ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
-    final candidates = <String>{
-      activeOrigin,
-      ...alternatives.map((r) => r.effectiveOrigin),
-    }.take(3);
-    ApiException? last;
-    for (final origin in candidates) {
-      try {
-        final value = await request(origin, savedSession);
-        if (origin != activeOrigin) {
-          activeOrigin = origin;
-          await persist();
-          say('已自动切换到 ${Uri.parse(origin).host}');
-        }
-        return value;
-      } on ApiException catch (e) {
-        if (e.needsLogin) {
-          session = null;
-          profileData = null;
-          historyPage = null;
-          await native.saveSession(null);
-          changed();
-          rethrow;
-        }
-        if (!e.retryable) rethrow;
-        last = e;
-      }
     }
-    throw last ?? const ApiException('没有可用线路，请重新检测', retryable: true);
+    return _executeWithFailover(
+      (origin) => request(origin, savedSession),
+      clearSessionOnNeedsLogin: true,
+    );
   }
 
   /// 不需要登录态的请求：未登录也能搜索、浏览官方分类。
-  Future<T> readAnon<T>(Future<T> Function(String origin) request) async {
-    await ensureRoute();
-    final alternatives = routes.where((r) => r.usable).toList()
-      ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
-    final candidates = <String>{
-      activeOrigin,
-      ...alternatives.map((r) => r.effectiveOrigin),
-    }.take(3);
-    ApiException? last;
-    for (final origin in candidates) {
-      try {
-        final value = await request(origin);
-        if (origin != activeOrigin) {
-          activeOrigin = origin;
-          await persist();
-          say('已自动切换到 ${Uri.parse(origin).host}');
-        }
-        return value;
-      } on ApiException catch (e) {
-        if (!e.retryable) rethrow;
-        last = e;
-      }
-    }
-    throw last ?? const ApiException('没有可用线路，请重新检测', retryable: true);
-  }
+  Future<T> readAnon<T>(Future<T> Function(String origin) request) =>
+      _executeWithFailover(request);
 
   Future<void> login(String email, String password) async {
-    await ensureRoute();
-    final s = await api.login(activeOrigin, email.trim(), password);
+    final trimmed = email.trim();
+    final s = await _executeWithFailover(
+      (origin) => api.login(origin, trimmed, password),
+    );
     await native.saveSession(s);
     session = s;
     historyPage = null;

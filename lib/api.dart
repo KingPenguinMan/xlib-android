@@ -55,14 +55,24 @@ abstract class ApiTransport {
 class HttpTransport implements ApiTransport {
   final Set<String> customOrigins;
   HttpTransport({this.customOrigins = const {}});
-  final HttpClient _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 7);
+  HttpClient _client = _newClient();
+  static HttpClient _newClient() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 7)
+    ..idleTimeout = const Duration(seconds: 12);
   final Map<String, Map<String, String>> _cookies = {};
   static const userAgent =
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
   @override
   Map<String, String> cookies(String origin) => Map.of(_cookies[origin] ?? {});
   void clearCookies() => _cookies.clear();
+
+  /// 丢弃陈旧连接池（切 Wi-Fi / 5G / 代理或回前台时调用），避免复用已断连的 Keep-Alive。
+  void resetConnections() {
+    final old = _client;
+    _client = _newClient();
+    old.close();
+  }
+
   @override
   void close() => _client.close(force: true);
 
@@ -83,9 +93,10 @@ class HttpTransport implements ApiTransport {
     var payload = form;
     var challengeCount = 0;
     var redirects = 0;
+    var retriedSocket = false;
     final deadline = DateTime.now().add(timeout);
-    try {
-      while (true) {
+    while (true) {
+      try {
         final left = deadline.difference(DateTime.now());
         if (left.isNegative) throw TimeoutException('request deadline');
         final req = await _client.openUrl(verb, uri).timeout(left);
@@ -195,21 +206,45 @@ class HttpTransport implements ApiTransport {
           );
         }
         return NetResponse(response.statusCode, body, uri);
+      } on TimeoutException {
+        throw const ApiException('连接超时，请检测线路或检查网络', retryable: true);
+      } on HandshakeException catch (error) {
+        final certificateError = error.toString().toUpperCase().contains(
+          'CERTIFICATE_VERIFY_FAILED',
+        );
+        if (!certificateError &&
+            verb == 'GET' &&
+            !retriedSocket &&
+            deadline.difference(DateTime.now()) > const Duration(seconds: 3)) {
+          retriedSocket = true;
+          resetConnections();
+          continue;
+        }
+        throw ApiException(
+          certificateError ? '线路证书校验失败，请检查系统日期或更换线路' : 'TLS 握手未完成，请更换线路或网络后重新检测',
+          retryable: true,
+        );
+      } on HttpException {
+        // 移动端切换网络或镜像关闭空闲长连接时常见陈旧 Keep-Alive 断连：
+        // 对幂等 GET 重建连接重试一次，减少无谓报错。
+        if (verb == 'GET' &&
+            !retriedSocket &&
+            deadline.difference(DateTime.now()) > const Duration(seconds: 3)) {
+          retriedSocket = true;
+          resetConnections();
+          continue;
+        }
+        throw const ApiException('连接被中断，请重试或切换线路', retryable: true);
+      } on SocketException {
+        if (verb == 'GET' &&
+            !retriedSocket &&
+            deadline.difference(DateTime.now()) > const Duration(seconds: 3)) {
+          retriedSocket = true;
+          resetConnections();
+          continue;
+        }
+        throw const ApiException('无法连接服务器，请检查网络或切换线路', retryable: true);
       }
-    } on TimeoutException {
-      throw const ApiException('连接超时，请检测线路或检查网络', retryable: true);
-    } on SocketException {
-      throw const ApiException('无法连接服务器，请检查网络或切换线路', retryable: true);
-    } on HandshakeException catch (error) {
-      final certificateError = error.toString().toUpperCase().contains(
-        'CERTIFICATE_VERIFY_FAILED',
-      );
-      throw ApiException(
-        certificateError ? '线路证书校验失败，请检查系统日期或更换线路' : 'TLS 握手未完成，请更换线路或网络后重新检测',
-        retryable: true,
-      );
-    } on HttpException {
-      throw const ApiException('连接被中断，请重试或切换线路', retryable: true);
     }
   }
 }
@@ -225,7 +260,52 @@ class LibraryApi {
     if (t is HttpTransport) t.clearCookies();
   }
 
+  void resetConnections() {
+    final t = transport;
+    if (t is HttpTransport) t.resetConnections();
+  }
+
   void close() => transport.close();
+
+  static final RegExp _validDomainRe = RegExp(
+    r'^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$',
+  );
+
+  static bool isValidDiscoveredHost(String host) =>
+      host.length <= 253 && _validDomainRe.hasMatch(host);
+
+  static Set<String> extractDomains(Map<String, dynamic> data) {
+    final entries =
+        data['domains'] ??
+        (data['data'] is Map ? (data['data'] as Map)['domains'] : null);
+    if (entries is! List) return const {};
+    final hosts = <String>{};
+    for (final entry in entries.whereType<Map>()) {
+      final host = textValue(entry['domain']).trim().toLowerCase();
+      if (entry['contentAvailable'] != true ||
+          entry['isRedirector'] == true ||
+          !isValidDiscoveredHost(host)) {
+        continue;
+      }
+      hosts.add(host);
+    }
+    return hosts;
+  }
+
+  static void _harvestDomains(
+    Map<String, dynamic> data, {
+    required bool replace,
+  }) {
+    final hosts = extractDomains(data);
+    if (hosts.isEmpty) return;
+    if (replace) {
+      discoveredHosts
+        ..clear()
+        ..addAll(hosts);
+    } else {
+      discoveredHosts.addAll(hosts);
+    }
+  }
 
   /// Refresh the active mirror list provided by the trusted domains endpoint.
   /// A failed refresh leaves the built-in and saved custom routes available.
@@ -233,31 +313,9 @@ class LibraryApi {
     final response = await transport.request(
       origin,
       '/eapi/info/domains',
-      timeout: const Duration(seconds: 8),
+      timeout: const Duration(seconds: 6),
     );
-    final data = decode(response);
-    final entries =
-        data['domains'] ??
-        (data['data'] is Map ? (data['data'] as Map)['domains'] : null);
-    if (entries is! List) return;
-    final hosts = <String>{};
-    for (final entry in entries.whereType<Map>()) {
-      final host = textValue(entry['domain']).trim().toLowerCase();
-      if (entry['contentAvailable'] != true ||
-          entry['isRedirector'] == true ||
-          host.length > 253 ||
-          !RegExp(
-            r'^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$',
-          ).hasMatch(host)) {
-        continue;
-      }
-      hosts.add(host);
-    }
-    if (hosts.isNotEmpty) {
-      discoveredHosts
-        ..clear()
-        ..addAll(hosts);
-    }
+    _harvestDomains(decode(response), replace: true);
   }
 
   BookPage _resolveCovers(BookPage page, String origin) {
@@ -315,8 +373,17 @@ class LibraryApi {
       if (low.contains('limit') || low.contains('quota')) {
         throw const ApiException('账户下载额度不足，请在「我的」查看今日额度');
       }
+      final transient =
+          low.contains('temporarily unavailable') ||
+          low.contains('temporary unavailable') ||
+          low.contains('too many requests') ||
+          low.contains('rate limit') ||
+          low.contains('bad gateway') ||
+          low.contains('gateway timeout') ||
+          low.contains('service unavailable');
       throw ApiException(
         message.length > 180 ? '${message.substring(0, 180)}…' : message,
+        retryable: transient,
       );
     }
     return data;
@@ -329,12 +396,13 @@ class LibraryApi {
       final response = await transport.request(
         origin,
         '/eapi/info/domains',
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 6),
       );
       final data = decode(response, requireSuccess: false);
       if (data['domains'] == null && data['data'] == null) {
         throw const ApiException('健康检测返回数据不完整');
       }
+      _harvestDomains(data, replace: false);
       result.status = RouteStatus.healthy;
       result.detail = '可连接';
       result.resolvedOrigin = response.uri.origin;

@@ -34,12 +34,13 @@ class _PreviewLoaderState extends State<PreviewLoader> {
     File? temporary;
     try {
       final c = widget.controller;
-      await c.ensureRoute();
-      if (!mounted) return;
+      if (!c.loggedIn) throw const FormatException('请先登录账户');
+      final link = await c.read<String>(
+        (o, s) => c.api.fileUrl(o, s, widget.book),
+      );
       final session = c.session;
       if (session == null) throw const FormatException('请先登录账户');
       final origin = c.activeOrigin;
-      final link = await c.api.fileUrl(origin, session, widget.book);
       c.refreshDownloadAccount();
       if (!mounted) return;
       var url = Uri.parse(link);

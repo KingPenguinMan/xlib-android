@@ -274,16 +274,50 @@ class RouteInfo {
   String detail;
   int milliseconds;
   String? resolvedOrigin;
+  int failureCount;
+  DateTime? cooldownUntil;
   RouteInfo(
     this.origin, {
     this.status = RouteStatus.waiting,
     this.detail = '尚未检测',
     this.milliseconds = 0,
     this.resolvedOrigin,
+    this.failureCount = 0,
+    this.cooldownUntil,
   });
   String get host => Uri.parse(origin).host;
   bool get usable => status == RouteStatus.healthy;
   String get effectiveOrigin => resolvedOrigin ?? origin;
+  bool get coolingDown =>
+      cooldownUntil != null && DateTime.now().isBefore(cooldownUntil!);
+  int get cooldownRemainingSeconds => coolingDown
+      ? cooldownUntil!.difference(DateTime.now()).inSeconds.clamp(1, 3600)
+      : 0;
+  bool get availableNow => usable && !coolingDown;
+
+  void markSuccess(int elapsedMs) {
+    failureCount = 0;
+    cooldownUntil = null;
+    status = RouteStatus.healthy;
+    detail = '可连接';
+    if (elapsedMs > 0) {
+      milliseconds = milliseconds > 0
+          ? (milliseconds * 0.6 + elapsedMs * 0.4).round()
+          : elapsedMs;
+    }
+  }
+
+  void markFailure(String reason) {
+    failureCount++;
+    final seconds = switch (failureCount) {
+      1 => 30,
+      2 => 120,
+      _ => 300,
+    };
+    cooldownUntil = DateTime.now().add(Duration(seconds: seconds));
+    final brief = reason.length > 36 ? '${reason.substring(0, 36)}…' : reason;
+    detail = '暂避中（$brief）';
+  }
 }
 
 class DownloadRecord {

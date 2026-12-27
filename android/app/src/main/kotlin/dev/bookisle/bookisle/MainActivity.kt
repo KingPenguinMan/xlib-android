@@ -2,6 +2,7 @@ package dev.bookisle.bookisle
 
 import android.app.Activity
 import android.content.*
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -22,6 +23,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.security.KeyStore
 import java.util.UUID
@@ -51,18 +54,61 @@ class MainActivity : FlutterActivity() {
     )
     private val executor = Executors.newCachedThreadPool()
     private lateinit var prefs: android.content.SharedPreferences
+    @Volatile private var customProxySpec: String = ""
     private val pendingStorageDownloads = mutableListOf<PendingDownload>()
     private var storagePermissionRequestInFlight = false
     private var pendingDirectory: MethodChannel.Result? = null
     private var pendingBookFile: MethodChannel.Result? = null
     private var pendingFontFile: MethodChannel.Result? = null
 
-    override fun onCreate(state: Bundle?) { super.onCreate(state); prefs = getSharedPreferences("bookisle", MODE_PRIVATE); loadRecords() }
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        prefs = getSharedPreferences("bookisle", MODE_PRIVATE)
+        customProxySpec = prefs.getString("customProxySpec", "") ?: ""
+        loadRecords()
+    }
     override fun onDestroy() {
         if (isFinishing && !isChangingConfigurations) {
             executor.shutdown()
         }
         super.onDestroy()
+    }
+    private fun readSystemProxy(): String? {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val proxy = cm?.defaultProxy
+                val host = proxy?.host?.trim()
+                val port = proxy?.port ?: -1
+                if (!host.isNullOrEmpty() && port in 1..65535) {
+                    return if (host.contains(":")) "[$host]:$port" else "$host:$port"
+                }
+            }
+        } catch (_: Exception) { }
+        val propHost = System.getProperty("http.proxyHost")?.trim()
+        val propPort = System.getProperty("http.proxyPort")?.trim()?.toIntOrNull() ?: -1
+        if (!propHost.isNullOrEmpty() && propPort in 1..65535) {
+            return if (propHost.contains(":")) "[$propHost]:$propPort" else "$propHost:$propPort"
+        }
+        return null
+    }
+    private fun openHttpConnection(url: URL): HttpURLConnection {
+        val spec = customProxySpec.trim()
+        if (spec == "DIRECT") {
+            return url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        }
+        if (spec.isNotEmpty()) {
+            val sep = spec.lastIndexOf(':')
+            if (sep > 0) {
+                val host = spec.substring(0, sep).removePrefix("[").removeSuffix("]")
+                val port = spec.substring(sep + 1).toIntOrNull()
+                if (host.isNotEmpty() && port != null && port in 1..65535) {
+                    val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(host, port))
+                    return url.openConnection(proxy) as HttpURLConnection
+                }
+            }
+        }
+        return url.openConnection() as HttpURLConnection
     }
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -74,6 +120,13 @@ class MainActivity : FlutterActivity() {
                 "saveSettings" -> { prefs.edit().putString("settings", call.arguments as? String ?: "{}").apply(); result.success(null) }
                 "loadSession" -> result.success(readZlibSession())
                 "saveSession" -> { writeZlibSession(call.arguments as? String); result.success(null) }
+                "systemProxy" -> result.success(readSystemProxy())
+                "setCustomProxy" -> {
+                    val spec = (call.arguments as? String ?: "").trim()
+                    customProxySpec = spec
+                    prefs.edit().putString("customProxySpec", spec).apply()
+                    result.success(null)
+                }
                 "chooseDirectory" -> chooseDirectory(result)
                 "resetDirectory" -> { prefs.edit().remove("directory").remove("directoryLabel").apply(); result.success(null) }
                 "directoryLabel" -> result.success(directoryLabel())
@@ -121,10 +174,10 @@ class MainActivity : FlutterActivity() {
                     executor.execute {
                         var conn: HttpURLConnection? = null
                         val payload: ByteArray? = try {
-                            val next = URL(url).openConnection() as HttpURLConnection
+                            val next = openHttpConnection(URL(url))
                             conn = next
-                            next.connectTimeout = 7000
-                            next.readTimeout = 10000
+                            next.connectTimeout = 5000
+                            next.readTimeout = 8000
                             next.setRequestProperty("User-Agent", "xlib-android")
                             next.instanceFollowRedirects = true
                             val code = next.responseCode
@@ -308,7 +361,7 @@ class MainActivity : FlutterActivity() {
             var redirectCount = 0
             while (true) {
                 require(targetUrl.scheme == "https" && !targetUrl.host.isNullOrBlank() && targetUrl.userInfo == null) { "下载地址无效" }
-                val next = URL(targetUrl.toString()).openConnection() as HttpURLConnection
+                val next = openHttpConnection(URL(targetUrl.toString()))
                 connection = next
                 next.connectTimeout = 15000; next.readTimeout = 120000; next.instanceFollowRedirects = false
                 next.useCaches = false

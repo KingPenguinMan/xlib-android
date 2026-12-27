@@ -99,6 +99,23 @@ class NativeBridge {
   Future<Uint8List?> httpGetBytes(String url) async =>
       await channel.invokeMethod<Uint8List>('httpGet', url);
 
+  /// 读取 Android 当前 Wi-Fi / 模拟器的系统 HTTP 代理（形如 `10.0.2.2:7890`），未设置返回 null。
+  Future<String?> systemProxy() async {
+    try {
+      final value = await channel.invokeMethod<String>('systemProxy');
+      return (value == null || value.trim().isEmpty) ? null : value.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 同步自定义代理配置给原生层（`""` 跟随系统、`"DIRECT"` 强制直连、`"host:port"` 走指定代理）。
+  Future<void> setCustomProxy(String spec) async {
+    try {
+      await channel.invokeMethod<void>('setCustomProxy', spec);
+    } catch (_) {}
+  }
+
   /// 调起系统安装界面。返回 false 表示需要先允许「安装未知应用」。
   Future<bool> installApk(String path) async =>
       await channel.invokeMethod<bool>('installApk', path) ?? false;

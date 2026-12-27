@@ -7,6 +7,7 @@ import 'package:html/parser.dart' as html;
 import 'package:flutter/foundation.dart';
 
 import 'domain.dart';
+import 'proxy.dart';
 
 class ApiException implements Exception {
   final String message;
@@ -56,9 +57,13 @@ class HttpTransport implements ApiTransport {
   final Set<String> customOrigins;
   HttpTransport({this.customOrigins = const {}});
   HttpClient _client = _newClient();
-  static HttpClient _newClient() => HttpClient()
-    ..connectionTimeout = const Duration(seconds: 7)
-    ..idleTimeout = const Duration(seconds: 12);
+  static HttpClient _newClient() {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..idleTimeout = const Duration(seconds: 12);
+    AppHttpOverrides.apply(client);
+    return client;
+  }
   final Map<String, Map<String, String>> _cookies = {};
   static const userAgent =
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -251,6 +256,7 @@ class HttpTransport implements ApiTransport {
 
 class LibraryApi {
   final Set<String> customOrigins = {};
+  Session? activeSession;
   late final ApiTransport transport;
   LibraryApi({ApiTransport? transport}) {
     this.transport = transport ?? HttpTransport(customOrigins: customOrigins);
@@ -274,6 +280,17 @@ class LibraryApi {
   static bool isValidDiscoveredHost(String host) =>
       host.length <= 253 && _validDomainRe.hasMatch(host);
 
+  static String? _cleanHost(dynamic raw) {
+    var value = textValue(raw).trim().toLowerCase();
+    if (value.isEmpty) return null;
+    if (value.contains('://')) {
+      final uri = Uri.tryParse(value);
+      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+      value = uri.host.toLowerCase();
+    }
+    return isValidDiscoveredHost(value) ? value : null;
+  }
+
   static Set<String> extractDomains(Map<String, dynamic> data) {
     final entries =
         data['domains'] ??
@@ -281,10 +298,10 @@ class LibraryApi {
     if (entries is! List) return const {};
     final hosts = <String>{};
     for (final entry in entries.whereType<Map>()) {
-      final host = textValue(entry['domain']).trim().toLowerCase();
-      if (entry['contentAvailable'] != true ||
-          entry['isRedirector'] == true ||
-          !isValidDiscoveredHost(host)) {
+      final host = _cleanHost(entry['domain']);
+      if (host == null ||
+          entry['contentAvailable'] != true ||
+          entry['isRedirector'] == true) {
         continue;
       }
       hosts.add(host);
@@ -292,18 +309,76 @@ class LibraryApi {
     return hosts;
   }
 
+  /// 从 `/eapi/info/domains` 或 `/eapi/user/profile` 提取当前账号的 Z-Lib 个人专属抗封域名。
+  static Set<String> extractPersonalDomains(Map<String, dynamic> data) {
+    final hosts = <String>{};
+    void collectList(dynamic raw) {
+      if (raw is! List) return;
+      for (final item in raw) {
+        if (item is String) {
+          final host = _cleanHost(item);
+          if (host != null) hosts.add(host);
+        } else if (item is Map) {
+          if (item['isRedirector'] == true) continue;
+          if (item['contentAvailable'] == false) continue;
+          final host = _cleanHost(item['domain'] ?? item['host'] ?? item['url']);
+          if (host != null) hosts.add(host);
+        }
+      }
+    }
+
+    final entries =
+        data['domains'] ??
+        (data['data'] is Map ? (data['data'] as Map)['domains'] : null);
+    if (entries is List) {
+      for (final entry in entries.whereType<Map>()) {
+        final flagged =
+            entry['isPersonal'] == true ||
+            entry['personal'] == true ||
+            textValue(entry['type']).toLowerCase() == 'personal';
+        if (!flagged ||
+            entry['isRedirector'] == true ||
+            entry['contentAvailable'] == false) {
+          continue;
+        }
+        final host = _cleanHost(entry['domain'] ?? entry['host']);
+        if (host != null) hosts.add(host);
+      }
+    }
+    collectList(data['personalDomains'] ?? data['personal_domains']);
+    final user = data['user'];
+    if (user is Map) {
+      collectList(
+        user['personalDomains'] ?? user['personal_domains'] ?? user['domains'],
+      );
+    }
+    final nested = data['data'];
+    if (nested is Map) {
+      collectList(nested['personalDomains'] ?? nested['personal_domains']);
+    }
+    return hosts;
+  }
+
   static void _harvestDomains(
     Map<String, dynamic> data, {
     required bool replace,
+    bool allowPersonal = false,
   }) {
     final hosts = extractDomains(data);
-    if (hosts.isEmpty) return;
-    if (replace) {
-      discoveredHosts
-        ..clear()
-        ..addAll(hosts);
-    } else {
-      discoveredHosts.addAll(hosts);
+    if (hosts.isNotEmpty) {
+      if (replace) {
+        discoveredHosts
+          ..clear()
+          ..addAll(hosts);
+      } else {
+        discoveredHosts.addAll(hosts);
+      }
+    }
+    if (allowPersonal) {
+      final personal = extractPersonalDomains(data);
+      if (personal.isNotEmpty) {
+        personalHosts.addAll(personal);
+      }
     }
   }
 
@@ -313,9 +388,34 @@ class LibraryApi {
     final response = await transport.request(
       origin,
       '/eapi/info/domains',
+      session: activeSession,
       timeout: const Duration(seconds: 6),
     );
-    _harvestDomains(decode(response), replace: true);
+    _harvestDomains(
+      decode(response),
+      replace: true,
+      allowPersonal: activeSession?.valid == true,
+    );
+  }
+
+  /// 登录后主动收割账号专属域名（不公开、直连抗封能力远强于公共域名）。
+  Future<Set<String>> fetchPersonalDomains(
+    String origin,
+    Session session,
+  ) async {
+    final found = <String>{};
+    try {
+      final r = await transport.request(
+        origin,
+        '/eapi/info/domains',
+        session: session,
+        timeout: const Duration(seconds: 6),
+      );
+      final data = decode(r, requireSuccess: false);
+      _harvestDomains(data, replace: false, allowPersonal: true);
+      found.addAll(extractPersonalDomains(data));
+    } catch (_) {}
+    return found;
   }
 
   BookPage _resolveCovers(BookPage page, String origin) {
@@ -396,13 +496,18 @@ class LibraryApi {
       final response = await transport.request(
         origin,
         '/eapi/info/domains',
-        timeout: const Duration(seconds: 6),
+        session: activeSession,
+        timeout: const Duration(milliseconds: 3500),
       );
       final data = decode(response, requireSuccess: false);
       if (data['domains'] == null && data['data'] == null) {
         throw const ApiException('健康检测返回数据不完整');
       }
-      _harvestDomains(data, replace: false);
+      _harvestDomains(
+        data,
+        replace: false,
+        allowPersonal: activeSession?.valid == true,
+      );
       result.status = RouteStatus.healthy;
       result.detail = '可连接';
       result.resolvedOrigin = response.uri.origin;

@@ -597,6 +597,257 @@ Future<void> _migrateRoutes(
   c.say('已恢复 $count 条自定义线路');
 }
 
+Future<void> _showProxyDialog(BuildContext context, ReaderController c) async {
+  var selectedMode = c.proxyMode;
+  final textController = TextEditingController(text: c.customProxy);
+  try {
+    final result = await showDialog<({String mode, String custom})>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialog, setState) => AlertDialog(
+          title: const Text('网络代理设置'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 'system', label: Text('跟随系统')),
+                    ButtonSegment(value: 'custom', label: Text('手动代理')),
+                    ButtonSegment(value: 'direct', label: Text('直连')),
+                  ],
+                  selected: {selectedMode},
+                  onSelectionChanged: (value) =>
+                      setState(() => selectedMode = value.first),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  switch (selectedMode) {
+                    'direct' => '强制忽略系统代理，全部请求直接连接。',
+                    'custom' =>
+                      '全局请求（选线、搜书、封面、下载）均走此 HTTP 代理。雷电模拟器连电脑代理请先开启「允许局域网连接」。',
+                    _ =>
+                      c.detectedSystemProxy.isEmpty
+                          ? '当前未检测到系统代理。若电脑开了 Clash / v2rayN，可切到「手动代理」填入宿主机代理端口。'
+                          : '已自动检测到系统代理：${c.detectedSystemProxy}',
+                  },
+                  style: Theme.of(dialog).textTheme.bodySmall,
+                ),
+                if (selectedMode == 'custom') ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: textController,
+                    autofocus: true,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'HTTP 代理地址',
+                      hintText: '10.0.2.2:7890',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ActionChip(
+                        label: const Text('10.0.2.2:7890 (Clash)'),
+                        onPressed: () {
+                          textController.text = '10.0.2.2:7890';
+                        },
+                      ),
+                      ActionChip(
+                        label: const Text('10.0.2.2:10809 (v2rayN)'),
+                        onPressed: () {
+                          textController.text = '10.0.2.2:10809';
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, (
+                mode: selectedMode,
+                custom: textController.text,
+              )),
+              child: const Text('保存并重测'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (result != null && context.mounted) {
+      await guarded(
+        context,
+        () => c.setProxySettings(mode: result.mode, custom: result.custom),
+      );
+    }
+  } finally {
+    textController.dispose();
+  }
+}
+
+Widget _routeBadge(
+  BuildContext context,
+  String label, {
+  required Color background,
+  required Color foreground,
+}) => Container(
+  margin: const EdgeInsets.only(left: 6),
+  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+  decoration: BoxDecoration(
+    color: background,
+    borderRadius: BorderRadius.circular(6),
+  ),
+  child: Text(
+    label,
+    style: TextStyle(
+      fontSize: 10,
+      fontWeight: FontWeight.w600,
+      color: foreground,
+    ),
+  ),
+);
+
+Widget _buildRouteCard(BuildContext context, ReaderController c, RouteInfo r) {
+  final scheme = Theme.of(context).colorScheme;
+  final chosen = c.activeOrigin == r.effectiveOrigin;
+  final cooling = r.coolingDown;
+  final color = r.availableNow
+      ? scheme.primary
+      : cooling
+      ? scheme.tertiary
+      : r.status == RouteStatus.failed ||
+            r.status == RouteStatus.blocked ||
+            r.status == RouteStatus.timeout
+      ? scheme.error
+      : scheme.outline;
+  final subtitle = cooling
+      ? '${r.detail} · 约 ${r.cooldownRemainingSeconds} 秒后恢复'
+      : r.detail;
+  final isCustom = c.api.customOrigins.contains(r.origin);
+  final resolvedHost = r.resolvedOrigin != null
+      ? Uri.parse(r.resolvedOrigin!).host
+      : r.host;
+  final isPersonal =
+      personalHosts.contains(r.host) || personalHosts.contains(resolvedHost);
+  final isRemote =
+      !isPersonal &&
+      !isCustom &&
+      !knownHosts.contains(r.host) &&
+      remoteHosts.contains(r.host);
+
+  return Card(
+    child: ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+      leading: r.status == RouteStatus.testing
+          ? const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(
+              r.availableNow
+                  ? Icons.check_circle_outline
+                  : cooling
+                  ? Icons.pause_circle_outline
+                  : Icons.language_rounded,
+              color: color,
+            ),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              Uri.parse(
+                isCustom
+                    ? r.origin
+                    : (r.usable ? r.effectiveOrigin : r.origin),
+              ).authority,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (isPersonal)
+            _routeBadge(
+              context,
+              '专属',
+              background: scheme.primaryContainer,
+              foreground: scheme.onPrimaryContainer,
+            ),
+          if (isRemote)
+            _routeBadge(
+              context,
+              '云端',
+              background: scheme.secondaryContainer,
+              foreground: scheme.onSecondaryContainer,
+            ),
+          if (isCustom)
+            _routeBadge(
+              context,
+              '自定义',
+              background: scheme.tertiaryContainer,
+              foreground: scheme.onTertiaryContainer,
+            ),
+        ],
+      ),
+      subtitle: Text(
+        subtitle,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: color),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (chosen) Icon(Icons.check_rounded, color: color),
+              if (r.usable)
+                Text(
+                  '${r.milliseconds} ms',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+            ],
+          ),
+          if (isCustom)
+            IconButton(
+              tooltip: '删除自定义线路',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: c.probing
+                  ? null
+                  : () => guarded(context, () async {
+                      final ok = await _routeConfirmation(
+                        context,
+                        '删除本机线路',
+                        Text('从此设备移除 ${r.origin}？'),
+                        '删除',
+                      );
+                      if (ok) await c.deleteCustomRoute(r.origin);
+                    }),
+            ),
+        ],
+      ),
+      onTap: r.status == RouteStatus.testing
+          ? null
+          : () => guarded(context, () async {
+              await c.selectRoute(r);
+              if (context.mounted) Navigator.pop(context);
+            }),
+    ),
+  );
+}
+
 Future<void> showRoutes(
   BuildContext context,
   ReaderController c,
@@ -608,235 +859,236 @@ Future<void> showRoutes(
     heightFactor: .9,
     child: AnimatedBuilder(
       animation: c,
-      builder: (context, _) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 16, 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '选择连接线路',
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        c.probing
-                            ? '正在并发检查可用性…'
-                            : c.healthyCount > c.availableRouteCount
-                            ? '${c.availableRouteCount} 条立即可用 · ${c.healthyCount - c.availableRouteCount} 条波动暂避中'
-                            : '${c.healthyCount} 条可用 · 失败自动暂避并切换',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                if (c.healthyCount > 1)
-                  IconButton(
-                    tooltip: '换一条可用线路',
-                    icon: const Icon(Icons.swap_horiz_rounded),
-                    onPressed: c.probing
-                        ? null
-                        : () => guarded(context, () async {
-                            await c.switchToNextRoute();
-                          }),
-                  ),
-                IconButton(
-                  tooltip: '添加线路',
-                  icon: const Icon(Icons.add_rounded),
-                  onPressed: () async {
-                    var input = '';
-                    final value = await showDialog<String>(
-                      context: context,
-                      builder: (dialog) => AlertDialog(
-                        title: const Text('添加自定义线路'),
-                        content: TextField(
-                          autofocus: true,
-                          keyboardType: TextInputType.url,
-                          decoration: const InputDecoration(
-                            labelText: 'HTTPS 域名',
-                            hintText: 'https://example.org',
-                            helperText: '仅添加你信任的站点，使用时会发送账户凭据。',
-                            helperMaxLines: 2,
-                          ),
-                          onChanged: (value) => input = value,
-                          onSubmitted: (value) => Navigator.pop(dialog, value),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(dialog),
-                            child: const Text('取消'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.pop(dialog, input),
-                            child: const Text('添加并检测'),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (value != null && context.mounted)
-                      await guarded(context, () => c.addRoute(value));
-                  },
-                ),
-                PopupMenuButton<String>(
-                  tooltip: '迁移线路',
-                  icon: const Icon(Icons.import_export),
-                  enabled: !c.migratingRoutes,
-                  onSelected: (action) => guarded(
-                    context,
-                    () => _migrateRoutes(context, c, action),
-                  ),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'backup', child: Text('备份到账号')),
-                    PopupMenuItem(value: 'restore', child: Text('从账号恢复')),
-                    PopupMenuDivider(),
-                    PopupMenuItem(value: 'export', child: Text('复制线路迁移码')),
-                    PopupMenuItem(value: 'import', child: Text('从剪贴板导入')),
-                  ],
-                ),
-                IconButton(
-                  tooltip: '重新检测',
-                  onPressed: c.probing ? null : () => c.probeRoutes(),
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: SegmentedButton<bool>(
-              expandedInsets: EdgeInsets.zero,
-              segments: const [
-                ButtonSegment(
-                  value: true,
-                  label: Text('自动选择'),
-                  icon: Icon(Icons.auto_awesome_outlined),
-                ),
-                ButtonSegment(
-                  value: false,
-                  label: Text('手动选择'),
-                  icon: Icon(Icons.touch_app_outlined),
-                ),
-              ],
-              selected: {c.automatic},
-              onSelectionChanged: (value) =>
-                  guarded(context, () => c.setAutomatic(value.first)),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              c.automatic
-                  ? '优先保持当前稳定线路，波动失败时自动暂避并切换到其他可用线路；全部不可用时会自动重测。'
-                  : '点击下方线路固定使用；若该线路暂时断连仍会自动尝试备用线路。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-          if (c.probing) const LinearProgressIndicator(minHeight: 2),
-          Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              itemCount: c.routes.length,
-              separatorBuilder: (_, index) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final r = c.routes[index];
-                final chosen = c.activeOrigin == r.effectiveOrigin;
-                final cooling = r.coolingDown;
-                final color = r.availableNow
-                    ? Theme.of(context).colorScheme.primary
-                    : cooling
-                    ? Theme.of(context).colorScheme.tertiary
-                    : r.status == RouteStatus.failed ||
-                          r.status == RouteStatus.blocked ||
-                          r.status == RouteStatus.timeout
-                    ? Theme.of(context).colorScheme.error
-                    : Theme.of(context).colorScheme.outline;
-                final subtitle = cooling
-                    ? '${r.detail} · 约 ${r.cooldownRemainingSeconds} 秒后恢复'
-                    : r.detail;
-                return Card(
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 7,
-                    ),
-                    leading: r.status == RouteStatus.testing
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            r.availableNow
-                                ? Icons.check_circle_outline
-                                : cooling
-                                ? Icons.pause_circle_outline
-                                : Icons.language_rounded,
-                            color: color,
-                          ),
-                    title: Text(
-                      Uri.parse(
-                        c.api.customOrigins.contains(r.origin)
-                            ? r.origin
-                            : (r.usable ? r.effectiveOrigin : r.origin),
-                      ).authority,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: color),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+      builder: (context, _) {
+        final activeRoutes = c.routes
+            .where(
+              (r) =>
+                  r.usable ||
+                  r.status == RouteStatus.testing ||
+                  r.status == RouteStatus.waiting,
+            )
+            .toList();
+        final failedRoutes = c.routes
+            .where(
+              (r) =>
+                  !r.usable &&
+                  r.status != RouteStatus.testing &&
+                  r.status != RouteStatus.waiting,
+            )
+            .toList();
+        final scheme = Theme.of(context).colorScheme;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 16, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (chosen) Icon(Icons.check_rounded, color: color),
-                            if (r.usable)
-                              Text(
-                                '${r.milliseconds} ms',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                          ],
+                        Text(
+                          '选择连接线路',
+                          style: Theme.of(context).textTheme.headlineSmall,
                         ),
-                        if (c.api.customOrigins.contains(r.origin))
-                          IconButton(
-                            tooltip: '删除自定义线路',
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: c.probing
-                                ? null
-                                : () => guarded(context, () async {
-                                    final ok = await _routeConfirmation(
-                                      context,
-                                      '删除本机线路',
-                                      Text('从此设备移除 ${r.origin}？'),
-                                      '删除',
-                                    );
-                                    if (ok) await c.deleteCustomRoute(r.origin);
-                                  }),
-                          ),
+                        const SizedBox(height: 4),
+                        Text(
+                          c.probing
+                              ? '正在并发竞速检测并同步云端线路…'
+                              : c.healthyCount > c.availableRouteCount
+                              ? '${c.availableRouteCount} 条立即可用 · ${c.healthyCount - c.availableRouteCount} 条波动暂避中'
+                              : '${c.healthyCount} 条可用 · 失败自动暂避并切换',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       ],
                     ),
-                    onTap: r.status == RouteStatus.testing
-                        ? null
-                        : () => guarded(context, () async {
-                            await c.selectRoute(r);
-                            if (context.mounted) Navigator.pop(context);
-                          }),
                   ),
-                );
-              },
+                  if (c.healthyCount > 1)
+                    IconButton(
+                      tooltip: '换一条可用线路',
+                      icon: const Icon(Icons.swap_horiz_rounded),
+                      onPressed: c.probing
+                          ? null
+                          : () => guarded(context, () async {
+                              await c.switchToNextRoute();
+                            }),
+                    ),
+                  IconButton(
+                    tooltip: '添加线路（支持批量）',
+                    icon: const Icon(Icons.add_rounded),
+                    onPressed: () async {
+                      var input = '';
+                      final value = await showDialog<String>(
+                        context: context,
+                        builder: (dialog) => AlertDialog(
+                          title: const Text('添加自定义线路'),
+                          content: TextField(
+                            autofocus: true,
+                            minLines: 1,
+                            maxLines: 4,
+                            keyboardType: TextInputType.multiline,
+                            decoration: const InputDecoration(
+                              labelText: 'HTTPS 域名（可每行一条）',
+                              hintText: 'z-lib.fm\nhttps://example.org',
+                              helperText: '支持一次粘贴多条域名；仅添加你信任的站点。',
+                              helperMaxLines: 2,
+                            ),
+                            onChanged: (value) => input = value,
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(dialog),
+                              child: const Text('取消'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(dialog, input),
+                              child: const Text('添加并检测'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (value != null && context.mounted) {
+                        await guarded(context, () async {
+                          final added = await c.addRoutesBatch(value);
+                          c.say('已添加 $added 条自定义线路');
+                        });
+                      }
+                    },
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '迁移线路',
+                    icon: const Icon(Icons.import_export),
+                    enabled: !c.migratingRoutes,
+                    onSelected: (action) => guarded(
+                      context,
+                      () => _migrateRoutes(context, c, action),
+                    ),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'backup', child: Text('备份到账号')),
+                      PopupMenuItem(value: 'restore', child: Text('从账号恢复')),
+                      PopupMenuDivider(),
+                      PopupMenuItem(value: 'export', child: Text('复制线路迁移码')),
+                      PopupMenuItem(value: 'import', child: Text('从剪贴板导入')),
+                    ],
+                  ),
+                  IconButton(
+                    tooltip: '重新检测',
+                    onPressed: c.probing ? null : () => c.probeRoutes(),
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: SegmentedButton<bool>(
+                expandedInsets: EdgeInsets.zero,
+                segments: const [
+                  ButtonSegment(
+                    value: true,
+                    label: Text('自动选择'),
+                    icon: Icon(Icons.auto_awesome_outlined),
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    label: Text('手动选择'),
+                    icon: Icon(Icons.touch_app_outlined),
+                  ),
+                ],
+                selected: {c.automatic},
+                onSelectionChanged: (value) =>
+                    guarded(context, () => c.setAutomatic(value.first)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(
+                    c.proxyMode == 'direct'
+                        ? Icons.bolt_rounded
+                        : Icons.router_outlined,
+                    color: c.effectiveProxy.isNotEmpty
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                  title: Text(
+                    '网络代理：${c.proxySummary}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    switch (c.proxyMode) {
+                      'direct' => '已强制直连，忽略系统代理',
+                      'custom' => '全局流量（搜书、封面、下载）均走此代理',
+                      _ =>
+                        c.detectedSystemProxy.isEmpty
+                            ? '雷电模拟器连电脑代理可点此填入 10.0.2.2:7890'
+                            : '已自动穿透系统代理，点此可改为手动或直连',
+                    },
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showProxyDialog(context, c),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 10, 24, 10),
+              child: Text(
+                c.automatic
+                    ? '优先使用个人专属域名与稳定线路，波动失败时自动暂避并切换；全部不可用时会自动重测。'
+                    : '点击下方线路固定使用；若该线路暂时断连仍会自动尝试备用线路。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            if (c.probing) const LinearProgressIndicator(minHeight: 2),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                children: [
+                  for (final r in activeRoutes) ...[
+                    _buildRouteCard(context, c, r),
+                    const SizedBox(height: 8),
+                  ],
+                  if (activeRoutes.isEmpty && !c.probing)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          '当前没有连通的线路。若使用电脑代理（Clash / v2rayN），请点上方「网络代理」切到手动代理并填入 10.0.2.2:端口（确保电脑端已开启允许局域网连接）。',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ),
+                  if (failedRoutes.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    ExpansionTile(
+                      tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+                      initiallyExpanded: activeRoutes.isEmpty,
+                      title: Text(
+                        '不可用线路（${failedRoutes.length} 条）',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      children: [
+                        for (final r in failedRoutes) ...[
+                          _buildRouteCard(context, c, r),
+                          const SizedBox(height: 8),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     ),
   ),
 );

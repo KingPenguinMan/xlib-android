@@ -18,6 +18,12 @@ const knownHosts = <String>[
 /// Additional active domains reported by the trusted API domain endpoint.
 final Set<String> discoveredHosts = <String>{};
 
+/// 当前账号的 Z-Library 个人专属抗封域名（登录后收割，退出即清）。
+final Set<String> personalHosts = <String>{};
+
+/// 云端动态线路清单（routes.json）下发的域名，免发版热更新。
+final Set<String> remoteHosts = <String>{};
+
 /// 补丁下发的线路域名（运行时生效，不写进代码；卸载补丁即失效）。
 final Set<String> patchHosts = <String>{};
 
@@ -31,6 +37,8 @@ bool trustedOrigin(Uri uri, [Set<String> customOrigins = const {}]) =>
         ((uri.port == 0 || uri.port == 443) &&
             (knownHosts.contains(uri.host) ||
                 discoveredHosts.contains(uri.host) ||
+                personalHosts.contains(uri.host) ||
+                remoteHosts.contains(uri.host) ||
                 patchHosts.contains(uri.host) ||
                 knownHosts.any(
                   (host) =>

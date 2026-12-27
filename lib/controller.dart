@@ -15,6 +15,8 @@ import 'domain.dart';
 import 'fonts.dart';
 import 'native.dart';
 import 'patch.dart';
+import 'proxy.dart';
+import 'remote_routes.dart';
 import 'update.dart';
 
 /// 首页的一个分区。
@@ -126,6 +128,40 @@ class ReaderController extends ChangeNotifier {
     await persist();
     await _probeFuture;
     await probeRoutes();
+  }
+
+  /// 批量添加自定义线路（支持按换行、空格、逗号分隔），返回实际新增条数。
+  Future<int> addRoutesBatch(String input) async {
+    final tokens = input
+        .split(RegExp(r'[\s,，;；]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) {
+      throw const ApiException('请输入 HTTPS 域名，可每行一条，不含路径');
+    }
+    final validOrigins = <String>[];
+    for (final token in tokens) {
+      final uri = parseRoute(token);
+      if (uri != null) validOrigins.add(uri.origin);
+    }
+    if (validOrigins.isEmpty) {
+      throw const ApiException('未识别到有效的 HTTPS 域名，请检查格式（不含路径）');
+    }
+    var added = 0;
+    for (final origin in validOrigins) {
+      if (!knownHosts.any((h) => origin == 'https://$h') &&
+          api.customOrigins.add(origin)) {
+        added++;
+      }
+    }
+    if (added == 0) {
+      throw const ApiException('输入的线路均已在列表中');
+    }
+    await persist();
+    await _probeFuture;
+    await probeRoutes();
+    return added;
   }
 
   Future<void> deleteCustomRoute(String origin) async {
@@ -298,8 +334,31 @@ class ReaderController extends ChangeNotifier {
   String notice = '';
   int noticeId = 0, _searchGeneration = 0;
   int selectedTab = 0;
+  /// 网络代理模式：'system'（跟随系统代理）、'custom'（手动 HTTP 代理）、'direct'（强制直连）。
+  String proxyMode = 'system';
+  String customProxy = '';
+  String detectedSystemProxy = '';
+  bool remoteRoutesSyncing = false;
+
+  String get effectiveProxy => switch (proxyMode) {
+    'direct' => '',
+    'custom' => customProxy,
+    _ => detectedSystemProxy,
+  };
+
+  String get proxySummary => switch (proxyMode) {
+    'direct' => '强制直连',
+    'custom' => customProxy.isEmpty ? '手动代理（未配置）' : '手动 $customProxy',
+    _ =>
+      detectedSystemProxy.isEmpty
+          ? '跟随系统（未检测到代理）'
+          : '跟随系统（$detectedSystemProxy）',
+  };
+
   List<RouteInfo> routes = [
+    for (final h in personalHosts) RouteInfo('https://$h'),
     for (final h in knownHosts) RouteInfo('https://$h'),
+    for (final h in remoteHosts) RouteInfo('https://$h'),
     for (final h in patchHosts) RouteInfo('https://$h'),
   ];
   List<String> recent = [];
@@ -428,6 +487,16 @@ class ReaderController extends ChangeNotifier {
           y.clamp(-1, 1).toDouble(),
         );
       }
+      final savedProxyMode = textValue(settings['proxyMode']);
+      proxyMode = const {'system', 'custom', 'direct'}.contains(savedProxyMode)
+          ? savedProxyMode
+          : 'system';
+      customProxy = normalizeProxySpec(textValue(settings['customProxy'])) ?? '';
+      if (proxyMode == 'custom' && customProxy.isEmpty) {
+        proxyMode = 'system';
+      }
+      await refreshProxy();
+
       for (final value
           in (settings['customOrigins'] as List? ?? []).whereType<String>()) {
         final uri = parseRoute(value);
@@ -440,6 +509,13 @@ class ReaderController extends ChangeNotifier {
           discoveredHosts.add(host);
         }
       }
+      for (final value
+          in (settings['remoteHosts'] as List? ?? []).whereType<String>()) {
+        final host = value.trim().toLowerCase();
+        if (LibraryApi.isValidDiscoveredHost(host)) {
+          remoteHosts.add(host);
+        }
+      }
       hideGroupInvite = settings['hideGroupInvite'] == true;
       hideUpdatePrompt = settings['hideUpdatePrompt'] == true;
       version = await native.appVersion();
@@ -448,7 +524,20 @@ class ReaderController extends ChangeNotifier {
         (t) => t.name == settings['theme'],
         orElse: () => ThemeMode.system,
       );
-      // 先恢复已安装补丁（含线路补丁和字体补丁），再校验上次保存的线路。
+      session = await native.loadSession();
+      api.activeSession = session;
+      personalHosts.clear();
+      if (session != null &&
+          textValue(settings['personalHostsUserId']) == session!.userId) {
+        for (final value in (settings['personalHosts'] as List? ?? [])
+            .whereType<String>()) {
+          final host = value.trim().toLowerCase();
+          if (LibraryApi.isValidDiscoveredHost(host)) {
+            personalHosts.add(host);
+          }
+        }
+      }
+      // 先恢复已安装补丁（含线路补丁和字体补丁）和云端/专属域名，再校验上次保存的线路。
       final installed = settings['installedPatches'];
       if (installed is Map) {
         for (final entry in installed.entries) {
@@ -552,7 +641,6 @@ class ReaderController extends ChangeNotifier {
       downloadedApkPath = textValue(settings['downloadedApkPath']);
       downloadedApkVersion = textValue(settings['downloadedApkVersion']);
       directory = await native.directoryLabel();
-      session = await native.loadSession();
       final hidden = settings['hiddenHistory'];
       if (hidden is Map) {
         for (final entry in hidden.entries) {
@@ -580,6 +668,7 @@ class ReaderController extends ChangeNotifier {
     });
     final scan = probeRoutes();
     await (_firstRoute?.future ?? scan);
+    if (loggedIn && healthyCount > 0) unawaited(refreshPersonalDomains());
     if (loggedIn && healthyCount > 0) unawaited(loadProfile());
     if (loggedIn && healthyCount > 0) unawaited(loadRecommendations());
     if (loggedIn && healthyCount > 0) unawaited(loadBookmarks());
@@ -592,8 +681,13 @@ class ReaderController extends ChangeNotifier {
     'downloadBarHidden': downloadBarHidden,
     'downloadHandleX': downloadHandleAlignment.x,
     'downloadHandleY': downloadHandleAlignment.y,
+    'proxyMode': proxyMode,
+    'customProxy': customProxy,
     'customOrigins': api.customOrigins.toList(),
     'discoveredHosts': discoveredHosts.toList(),
+    'remoteHosts': remoteHosts.toList(),
+    'personalHosts': personalHosts.toList(),
+    'personalHostsUserId': session?.userId ?? '',
     'hideGroupInvite': hideGroupInvite,
     'hideUpdatePrompt': hideUpdatePrompt,
     'automatic': automatic,
@@ -1379,16 +1473,122 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
+  /// 读取 Android 系统代理并同步到 Dart 全局 HttpOverrides 与原生下载器。
+  /// 返回 true 表示实际生效代理发生了变化。
+  Future<bool> refreshProxy() async {
+    final prevDirect = AppHttpOverrides.forceDirect;
+    final prevProxy = AppHttpOverrides.activeProxy;
+    final prevDetected = detectedSystemProxy;
+    final sys = await native.systemProxy();
+    final normalizedSys =
+        sys == null ? '' : (normalizeProxySpec(sys) ?? sys.trim());
+    detectedSystemProxy = normalizedSys;
+    final nextDirect = proxyMode == 'direct';
+    final nextProxy = effectiveProxy;
+    AppHttpOverrides.forceDirect = nextDirect;
+    AppHttpOverrides.activeProxy = nextProxy;
+    final nativeSpec = nextDirect
+        ? 'DIRECT'
+        : (proxyMode == 'custom' ? customProxy : '');
+    await native.setCustomProxy(nativeSpec);
+    final effectiveChanged = prevDirect != nextDirect || prevProxy != nextProxy;
+    if (effectiveChanged) {
+      api.resetConnections();
+    }
+    if (effectiveChanged || prevDetected != detectedSystemProxy) {
+      changed();
+    }
+    return effectiveChanged;
+  }
+
+  /// 更新网络代理模式与手动 HTTP 代理地址，立即生效并重新探测线路。
+  Future<void> setProxySettings({required String mode, String? custom}) async {
+    if (!const {'system', 'custom', 'direct'}.contains(mode)) return;
+    if (mode == 'custom') {
+      final spec = normalizeProxySpec(custom ?? '');
+      if (spec == null) {
+        throw const ApiException('请输入有效的 HTTP 代理地址，例如 10.0.2.2:7890');
+      }
+      customProxy = spec;
+    } else if (custom != null) {
+      final trimmed = custom.trim();
+      if (trimmed.isEmpty) {
+        customProxy = '';
+      } else {
+        final spec = normalizeProxySpec(trimmed);
+        if (spec != null) customProxy = spec;
+      }
+    }
+    proxyMode = mode;
+    await refreshProxy();
+    changed();
+    await persist();
+    await _probeFuture;
+    await probeRoutes();
+  }
+
+  /// 从云端 routes.json 拉取最新活跃线路清单；失败返回 0 且不影响已有线路。
+  Future<int> syncRemoteRoutes({bool silent = true}) async {
+    if (remoteRoutesSyncing) return 0;
+    remoteRoutesSyncing = true;
+    if (!silent) changed();
+    try {
+      final hosts = await fetchRemoteRoutes(native);
+      if (hosts == null || hosts.isEmpty) return 0;
+      final prev = Set<String>.from(remoteHosts);
+      remoteHosts
+        ..clear()
+        ..addAll(hosts);
+      if (remoteHosts.length != prev.length || !remoteHosts.containsAll(prev)) {
+        unawaited(persist());
+      }
+      return hosts.length;
+    } catch (_) {
+      return 0;
+    } finally {
+      remoteRoutesSyncing = false;
+      if (!silent) changed();
+    }
+  }
+
+  /// 登录后收割当前账号的个人专属抗封域名（personal domains）。
+  Future<int> refreshPersonalDomains() async {
+    final s = session;
+    if (s == null || !s.valid || activeOrigin.isEmpty) return 0;
+    final before = personalHosts.length;
+    try {
+      await api.fetchPersonalDomains(activeOrigin, s);
+    } catch (_) {}
+    final profile = profileData;
+    if (profile != null) {
+      personalHosts.addAll(
+        LibraryApi.extractPersonalDomains({'user': profile}),
+      );
+    }
+    final added = personalHosts.length - before;
+    if (added > 0) {
+      changed();
+      await persist();
+    }
+    return added;
+  }
+
+  bool _isPersonalRoute(RouteInfo r) =>
+      personalHosts.contains(r.host) ||
+      (r.resolvedOrigin != null &&
+          personalHosts.contains(Uri.parse(r.resolvedOrigin!).host));
+
   Future<void> probeRoutes() =>
       _probeFuture ??= _probeAll().whenComplete(() => _probeFuture = null);
   Future<void> _probeAll() async {
     probing = true;
     final first = _firstRoute = Completer<void>();
     final previous = activeOrigin;
+    await refreshProxy();
     // 清理旧连接池，避免网络切换后继续复用已失效的 Keep-Alive 套接字。
     api.resetConnections();
-    // 去掉原先启动时单一种子 8 秒串行阻塞：直接并发探测，
-    // 每条测通的线路会自动从 /eapi/info/domains 收割最新活跃镜像并补测。
+    // 与首轮探测并行拉取云端 routes.json，不阻塞首条可用线路命中。
+    final remoteFuture = syncRemoteRoutes(silent: true);
     final seenOrigins = <String>{};
     final hosts = <String>[];
     void addOrigin(String o) {
@@ -1396,10 +1596,16 @@ class ReaderController extends ChangeNotifier {
     }
 
     if (previous.isNotEmpty) addOrigin(previous);
+    for (final h in personalHosts) {
+      addOrigin('https://$h');
+    }
     for (final o in api.customOrigins) {
       addOrigin(o);
     }
     for (final h in patchHosts) {
+      addOrigin('https://$h');
+    }
+    for (final h in remoteHosts) {
       addOrigin('https://$h');
     }
     for (final h in discoveredHosts) {
@@ -1435,15 +1641,20 @@ class ReaderController extends ChangeNotifier {
 
       final remaining = routes.length - startIndex;
       if (remaining <= 0) return;
-      final concurrency = remaining < 6 ? remaining : 6;
+      final concurrency = remaining < 10 ? remaining : 10;
       await Future.wait(List.generate(concurrency, (_) => worker()));
     }
 
     try {
       await runPool(0);
-      // 若本轮探测从健康镜像发现了此前未知的新活跃域名，顺手补测并纳入可用池。
+      await remoteFuture.timeout(const Duration(seconds: 4), onTimeout: () => 0);
+      // 若本轮探测从云端清单、个人专属域名或健康镜像发现了新域名，顺手补测并纳入可用池。
       final extraStart = routes.length;
-      for (final h in discoveredHosts.toList()) {
+      for (final h in [
+        ...personalHosts,
+        ...remoteHosts,
+        ...discoveredHosts,
+      ]) {
         final origin = 'https://$h';
         if (seenOrigins.add(origin)) {
           routes.add(RouteInfo(origin));
@@ -1455,15 +1666,27 @@ class ReaderController extends ChangeNotifier {
       }
 
       final usable = routes.where((r) => r.usable).toList()
-        ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
+        ..sort((a, b) {
+          final personalOrder = (_isPersonalRoute(a) ? 0 : 1).compareTo(
+            _isPersonalRoute(b) ? 0 : 1,
+          );
+          if (personalOrder != 0) return personalOrder;
+          return a.milliseconds.compareTo(b.milliseconds);
+        });
       if (automatic && usable.isNotEmpty) {
         // 粘性切线：原线路仍然健康且延迟没有明显落后时保留原线路，
-        // 避免频繁跳线丢失已暖好的 Cookie / 防护验证令牌。
+        // 避免频繁跳线丢失已暖好的 Cookie / 防护验证令牌；
+        // 若发现健康的个人专属抗封域名，则优先切过去。
         final prevRoute = usable
             .where((r) => r.origin == previous || r.effectiveOrigin == previous)
             .firstOrNull;
         final fastest = usable.first;
+        final preferPersonalSwitch =
+            prevRoute != null &&
+            !_isPersonalRoute(prevRoute) &&
+            _isPersonalRoute(fastest);
         if (prevRoute == null ||
+            preferPersonalSwitch ||
             (prevRoute.milliseconds > fastest.milliseconds + 400 &&
                 prevRoute.milliseconds > fastest.milliseconds * 1.5)) {
           activeOrigin = fastest.effectiveOrigin;
@@ -1487,7 +1710,7 @@ class ReaderController extends ChangeNotifier {
             route,
         ...routes.where((route) => !route.usable),
       ];
-      if (usable.isEmpty) say('暂未发现可用线路。请检查网络后重新检测，也可稍后重试');
+      if (usable.isEmpty) say('暂未发现可用线路。可点右上角检查代理设置或重新检测');
       await persist();
     } catch (_) {
       say('线路检测未完成，请重新检测');
@@ -1537,12 +1760,17 @@ class ReaderController extends ChangeNotifier {
     return true;
   }
 
-  /// 应用从后台切回前台且离开一段时间后调用：清理旧连接池，并静默检查当前线路。
+  /// 应用从后台切回前台且离开一段时间后调用：同步最新代理、清理旧连接池并静默检查当前线路。
   Future<void> onAppResumed({bool checkRoute = false}) async {
     unawaited(refreshDownloads());
     if (!checkRoute) return;
+    final proxyChanged = await refreshProxy();
     api.resetConnections();
-    if (probing || activeOrigin.isEmpty) return;
+    if (probing) return;
+    if (activeOrigin.isEmpty || (proxyChanged && healthyCount == 0)) {
+      unawaited(probeRoutes());
+      return;
+    }
     final current = activeOrigin;
     try {
       final result = await api.probe(current);
@@ -1565,6 +1793,10 @@ class ReaderController extends ChangeNotifier {
       if (cool != 0) return cool;
       final fails = a.failureCount.compareTo(b.failureCount);
       if (fails != 0) return fails;
+      final personalOrder = (_isPersonalRoute(a) ? 0 : 1).compareTo(
+        _isPersonalRoute(b) ? 0 : 1,
+      );
+      if (personalOrder != 0) return personalOrder;
       return a.milliseconds.compareTo(b.milliseconds);
     });
     return list;
@@ -1630,6 +1862,8 @@ class ReaderController extends ChangeNotifier {
           watch.stop();
           if (e.needsLogin && clearSessionOnNeedsLogin) {
             session = null;
+            api.activeSession = null;
+            personalHosts.clear();
             profileData = null;
             historyPage = null;
             await native.saveSession(null);
@@ -1692,10 +1926,12 @@ class ReaderController extends ChangeNotifier {
     );
     await native.saveSession(s);
     session = s;
+    api.activeSession = s;
     historyPage = null;
     historyError = '';
     _restoreHistoryCache();
     changed();
+    unawaited(refreshPersonalDomains());
     unawaited(loadProfile());
     unawaited(loadRecommendations());
   }
@@ -1703,6 +1939,18 @@ class ReaderController extends ChangeNotifier {
   Future<void> logout() async {
     await native.saveSession(null);
     session = null;
+    api.activeSession = null;
+    final clearedPersonal = Set<String>.from(personalHosts);
+    personalHosts.clear();
+    if (clearedPersonal.isNotEmpty && activeOrigin.isNotEmpty) {
+      final activeHost = Uri.tryParse(activeOrigin)?.host ?? '';
+      if (clearedPersonal.contains(activeHost)) {
+        final fallback = _rankedUsableRoutes()
+            .where((r) => !clearedPersonal.contains(r.host))
+            .firstOrNull;
+        activeOrigin = fallback?.effectiveOrigin ?? '';
+      }
+    }
     profileData = null;
     historyPage = null;
     historyError = '';
@@ -2273,6 +2521,17 @@ class ReaderController extends ChangeNotifier {
     changed();
     try {
       profileData = await read((o, s) => api.profile(o, s));
+      final profile = profileData;
+      if (profile != null) {
+        final extracted = LibraryApi.extractPersonalDomains({'user': profile});
+        if (extracted.isNotEmpty) {
+          final before = personalHosts.length;
+          personalHosts.addAll(extracted);
+          if (personalHosts.length > before) {
+            unawaited(persist());
+          }
+        }
+      }
     } catch (e) {
       profileError = '$e';
     } finally {

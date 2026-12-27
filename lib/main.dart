@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show HttpOverrides;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'controller.dart';
 import 'eink.dart';
+import 'proxy.dart';
 import 'widgets.dart';
 import 'screens.dart';
 import 'reading_invite.dart';
@@ -16,6 +18,7 @@ import 'weread/weread_screens.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = AppHttpOverrides();
   runApp(ReaderApp(controller: ReaderController(), weread: WereadController()));
 }
 

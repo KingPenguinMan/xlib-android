@@ -4398,6 +4398,9 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                   ),
                   if (book.downloadable)
                     OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
                       onPressed: _previewLoading
                           ? null
                           : () => guarded(
@@ -4414,10 +4417,20 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                               Icons.chrome_reader_mode_outlined,
                               size: 18,
                             ),
-                      label: Text(_previewLoading ? '获取中…' : '在线试读'),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _previewLoading ? '获取中…' : '在线试读',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
                     ),
                   if (existingDownload != null) ...[
                     FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
                       onPressed: () => guarded(context, () async {
                         if (await widget.controller.native
                             .fileAvailable(existingDownload.uri)) {
@@ -4434,7 +4447,10 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                         }
                       }),
                       icon: const Icon(Icons.menu_book_rounded, size: 18),
-                      label: const Text('直接打开'),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('直接打开', maxLines: 1, softWrap: false),
+                      ),
                     ),
                     IconButton.outlined(
                       tooltip: '重新下载',
@@ -4450,6 +4466,9 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                     ),
                   ] else
                     FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
                       onPressed: () => guarded(context, () async {
                         final queued = await requestBookDownload(
                           context,
@@ -4459,7 +4478,10 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                         if (queued && context.mounted) Navigator.pop(context);
                       }),
                       icon: const Icon(Icons.download_rounded, size: 18),
-                      label: const Text('下载'),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('下载', maxLines: 1, softWrap: false),
+                      ),
                     ),
                 ];
                 if (constraints.maxWidth <

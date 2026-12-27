@@ -125,6 +125,10 @@ class HttpTransport implements ApiTransport {
           HttpHeaders.acceptHeader,
           'application/json, text/html;q=0.9',
         );
+        // 官方 Android 客户端所有 /eapi/ 接口均带 source: android，避免镜像站风控拦截。
+        if (uri.path.startsWith('/eapi/')) {
+          req.headers.set('source', 'android');
+        }
         // 只对 /papi/ 的请求加，EAPI 不需要（全局加会导致搜索返回空）。
         if (uri.path.startsWith('/papi/')) {
           req.headers.set('X-Requested-With', 'XMLHttpRequest');
@@ -1252,6 +1256,7 @@ class LibraryApi {
 
     String? bestWithQuery;
     String? fallbackBare;
+    ApiException? retryableError;
 
     String? recordCandidate(String? url) {
       if (url == null) return null;
@@ -1302,6 +1307,8 @@ class LibraryApi {
     try {
       final hit = await fetchEapiReadUrl(book);
       if (hit != null) return hit;
+    } on ApiException catch (e) {
+      if (e.retryable) retryableError ??= e;
     } catch (_) {}
 
     // 2. 若当前书的 hash 来自网页分类卡（长 hash），通过 EAPI 搜索按 id 回查正确短 hash 再试。
@@ -1322,6 +1329,8 @@ class LibraryApi {
           final hit = await fetchEapiReadUrl(matched);
           if (hit != null) return hit;
         }
+      } on ApiException catch (e) {
+        if (e.retryable) retryableError ??= e;
       } catch (_) {}
     }
 
@@ -1341,10 +1350,15 @@ class LibraryApi {
         );
         final hit = extractFromHtml(r.body);
         if (hit != null) return hit;
+      } on ApiException catch (e) {
+        if (e.retryable) retryableError ??= e;
       } catch (_) {}
     }
 
-    return bestWithQuery ?? fallbackBare;
+    final best = bestWithQuery ?? fallbackBare;
+    if (best != null) return best;
+    if (retryableError != null) throw retryableError;
+    return null;
   }
 
   Future<String> fileUrl(String origin, Session session, Book book) async {

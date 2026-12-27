@@ -1918,7 +1918,7 @@ class ReaderController extends ChangeNotifier {
     final tried = <String>{};
     ApiException? last;
 
-    Future<T?> tryOrigins(List<String> candidates) async {
+    Future<({T value})?> tryOrigins(List<String> candidates) async {
       for (final origin in candidates) {
         tried.add(origin);
         final watch = Stopwatch()..start();
@@ -1931,7 +1931,7 @@ class ReaderController extends ChangeNotifier {
             await persist();
             say('已自动切换到 ${Uri.parse(origin).host}');
           }
-          return value;
+          return (value: value);
         } on ApiException catch (e) {
           watch.stop();
           if (e.needsLogin && clearSessionOnNeedsLogin) {
@@ -1953,7 +1953,7 @@ class ReaderController extends ChangeNotifier {
     }
 
     final firstResult = await tryOrigins(_candidateOrigins());
-    if (firstResult != null) return firstResult;
+    if (firstResult != null) return firstResult.value;
 
     // 自动自愈：所有候选线路均失败时，若距离上次自动重测已超 20 秒，
     // 自动重测一次最新可用线路并再尝试一次（切 Wi-Fi / 开代理后无需手动测速）。
@@ -1969,7 +1969,7 @@ class ReaderController extends ChangeNotifier {
       final fresh = _candidateOrigins(exclude: tried);
       if (fresh.isNotEmpty) {
         final recovered = await tryOrigins(fresh.take(2).toList());
-        if (recovered != null) return recovered;
+        if (recovered != null) return recovered.value;
       }
     }
 

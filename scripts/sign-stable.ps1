@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Version,
-    [string]$KeyDirectory = $(if ($env:ZLIB_KEY_DIR) { $env:ZLIB_KEY_DIR } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.android/z-lib-release' }),
+    [string]$KeyDirectory = $(if ($env:ZLIB_KEY_DIR) { $env:ZLIB_KEY_DIR } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.android/xlib-release' }),
     [string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'

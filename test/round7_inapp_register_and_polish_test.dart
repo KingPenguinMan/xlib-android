@@ -554,6 +554,22 @@ void main() {
       const webBook = Book(id: '5722628', hash: 'longWebHash', title: '局外人');
       final url = await api.readUrl('https://libb.la', null, webBook);
       expect(url, contains('file_access_token=jwt123'));
+
+      // Legitimate null result from onlineReadUrl should return null, not throw failover error.
+      final controller = ReaderController(api: _R7Api(), native: _R7Bridge(''));
+      controller.activeOrigin = 'https://z-lib.gd';
+      controller.routes = [
+        RouteInfo(
+          'https://z-lib.gd',
+          status: RouteStatus.healthy,
+          milliseconds: 30,
+          resolvedOrigin: 'https://z-lib.gd',
+        ),
+      ];
+      final none = await controller.onlineReadUrl(
+        const Book(id: '999', hash: 'no_preview', title: 'No Preview'),
+      );
+      expect(none, isNull);
     });
 
     testWidgets('BookDetailsSheet renders alternative formats and similar books', (tester) async {

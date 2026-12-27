@@ -21,6 +21,13 @@ class WebViewPage extends StatefulWidget {
 
   /// 临时诊断：记录网页发出的所有 XHR/fetch 请求。
   final bool logRequests;
+
+  /// 额外需要同步登录 Cookie 的主站 origin（例如打开 `reader.xxx` 时同步 `xxx`）。
+  final String? extraCookieOrigin;
+
+  /// 是否允许双指缩放（在线试读等场景需要）。
+  final bool allowZoom;
+
   const WebViewPage({
     super.key,
     required this.url,
@@ -28,6 +35,8 @@ class WebViewPage extends StatefulWidget {
     this.session,
     this.onLoadJs,
     this.logRequests = false,
+    this.extraCookieOrigin,
+    this.allowZoom = false,
   });
 
   @override
@@ -51,18 +60,24 @@ class _WebViewPageState extends State<WebViewPage> {
     try {
       if (s != null && s.valid) {
         final uri = Uri.parse(widget.url);
-        final origin = 'https://${uri.host}';
+        final targets = <String>{'https://${uri.host}'};
+        final extra = widget.extraCookieOrigin;
+        if (extra != null && extra.startsWith('https://')) {
+          targets.add(extra);
+        }
         final manager = CookieManager.instance();
-        await manager.setCookie(
-          url: WebUri(origin),
-          name: 'remix_userid',
-          value: s.userId,
-        );
-        await manager.setCookie(
-          url: WebUri(origin),
-          name: 'remix_userkey',
-          value: s.userKey,
-        );
+        for (final origin in targets) {
+          await manager.setCookie(
+            url: WebUri(origin),
+            name: 'remix_userid',
+            value: s.userId,
+          );
+          await manager.setCookie(
+            url: WebUri(origin),
+            name: 'remix_userkey',
+            value: s.userKey,
+          );
+        }
       }
     } catch (_) {
       // 注入失败也照常展示页面（只是显示未登录态）。
@@ -115,7 +130,9 @@ class _WebViewPageState extends State<WebViewPage> {
                   javaScriptEnabled: true,
                   transparentBackground: false,
                   useShouldOverrideUrlLoading: false,
-                  supportZoom: false,
+                  supportZoom: widget.allowZoom,
+                  builtInZoomControls: widget.allowZoom,
+                  displayZoomControls: false,
                   useShouldInterceptRequest: widget.logRequests,
                 ),
                 shouldInterceptRequest: (controller, request) async {

@@ -1,8 +1,12 @@
+import 'dart:async' show unawaited;
+import 'dart:io' show File;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'api.dart';
 import 'controller.dart';
+import 'cover_cache.dart';
 import 'eink.dart';
 import 'domain.dart';
 
@@ -137,19 +141,9 @@ class BookCover extends StatelessWidget {
     final decodeWidth = (width * MediaQuery.devicePixelRatioOf(context))
         .round()
         .clamp(120, 600);
-    Widget remoteCover(String url, {bool allowFallback = true}) =>
-        Image.network(
-          url,
-          fit: BoxFit.cover,
-          cacheWidth: decodeWidth,
-          headers: const {'User-Agent': 'Mozilla/5.0 z-lib-android'},
-          errorBuilder: (_, e, s) =>
-              allowFallback && fallbackCover.isNotEmpty && url != fallbackCover
-              ? remoteCover(fallbackCover, allowFallback: false)
-              : placeholder(),
-          loadingBuilder: (context, child, event) =>
-              event == null ? child : placeholder(),
-        );
+    final primaryUrl = hasRealCover ? book.cover : fallbackCover;
+    final secondaryUrl = hasRealCover ? fallbackCover : '';
+
     return Container(
       width: width,
       height: height,
@@ -165,12 +159,106 @@ class BookCover extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: hasRealCover
-            ? remoteCover(book.cover)
-            : fallbackCover.isNotEmpty
-            ? remoteCover(fallbackCover, allowFallback: false)
-            : placeholder(),
+        child: primaryUrl.isEmpty
+            ? placeholder()
+            : _DiskCachedCover(
+                primaryUrl: primaryUrl,
+                fallbackUrl: secondaryUrl,
+                decodeWidth: decodeWidth,
+                placeholderBuilder: placeholder,
+              ),
       ),
+    );
+  }
+}
+
+class _DiskCachedCover extends StatefulWidget {
+  final String primaryUrl;
+  final String fallbackUrl;
+  final int decodeWidth;
+  final Widget Function() placeholderBuilder;
+
+  const _DiskCachedCover({
+    required this.primaryUrl,
+    required this.fallbackUrl,
+    required this.decodeWidth,
+    required this.placeholderBuilder,
+  });
+
+  @override
+  State<_DiskCachedCover> createState() => _DiskCachedCoverState();
+}
+
+class _DiskCachedCoverState extends State<_DiskCachedCover> {
+  File? _file;
+  int _generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DiskCachedCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.primaryUrl != widget.primaryUrl ||
+        oldWidget.fallbackUrl != widget.fallbackUrl) {
+      _resolve();
+    }
+  }
+
+  void _resolve() {
+    final cache = CoverDiskCache.instance;
+    if (!cache.configured) {
+      _file = null;
+      return;
+    }
+    final hit = cache.peek(widget.primaryUrl) ??
+        (widget.fallbackUrl.isNotEmpty ? cache.peek(widget.fallbackUrl) : null);
+    _file = hit;
+    if (hit != null) return;
+    final gen = ++_generation;
+    unawaited(() async {
+      File? fetched = await cache.getOrFetch(widget.primaryUrl);
+      if (fetched == null &&
+          widget.fallbackUrl.isNotEmpty &&
+          widget.fallbackUrl != widget.primaryUrl) {
+        fetched = await cache.getOrFetch(widget.fallbackUrl);
+      }
+      if (!mounted || gen != _generation || fetched == null) return;
+      setState(() => _file = fetched);
+    }());
+  }
+
+  Widget _networkFallback(String url, {bool allowFallback = true}) =>
+      Image.network(
+        url,
+        fit: BoxFit.cover,
+        cacheWidth: widget.decodeWidth,
+        headers: const {'User-Agent': 'Mozilla/5.0 z-lib-android'},
+        errorBuilder: (_, e, s) =>
+            allowFallback &&
+                widget.fallbackUrl.isNotEmpty &&
+                url != widget.fallbackUrl
+            ? _networkFallback(widget.fallbackUrl, allowFallback: false)
+            : widget.placeholderBuilder(),
+        loadingBuilder: (context, child, event) =>
+            event == null ? child : widget.placeholderBuilder(),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    if (!CoverDiskCache.instance.configured) {
+      return _networkFallback(widget.primaryUrl);
+    }
+    final file = _file;
+    if (file == null) return widget.placeholderBuilder();
+    return Image.file(
+      file,
+      fit: BoxFit.cover,
+      cacheWidth: widget.decodeWidth,
+      errorBuilder: (_, e, s) => widget.placeholderBuilder(),
     );
   }
 }
@@ -180,12 +268,14 @@ class BookTile extends StatelessWidget {
   final VoidCallback onTap;
   final Widget? trailing;
   final bool showDownloadDate;
+  final bool downloaded;
   const BookTile(
     this.book, {
     super.key,
     required this.onTap,
     this.trailing,
     this.showDownloadDate = false,
+    this.downloaded = false,
   });
 
   String _downloadTimeLabel() {
@@ -235,6 +325,40 @@ class BookTile extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
+                      if (downloaded)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.download_done_rounded,
+                                size: 12,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onPrimaryContainer,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                '已下载',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (book.extension.isNotEmpty) Pill(book.extension),
                       if (book.size.isNotEmpty && book.size != '0 B')
                         Pill(book.size),

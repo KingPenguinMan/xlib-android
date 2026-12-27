@@ -996,24 +996,81 @@ class LibraryApi {
     return Map<String, dynamic>.from(decode(r)['user'] as Map? ?? {});
   }
 
-  /// 从详情页里提取「在线阅读器」地址。
+  /// 提取 Z-Library 官方「在线阅读器」地址（`reader.<线路>/read/...` 或 EAPI `readOnlineUrl`）。
   ///
-  /// 阅读器走 `reader.<线路>/read/...`，靠 URL 里的 file_access_token 取文件，
-  /// 不经过 `/dl/` 下载通道，因此不消耗每日下载额度。
+  /// 走官方在线试读通道，不经过 `/dl/` 下载通道，因此**不消耗每日下载额度**。
   Future<String?> readUrl(String origin, Session session, Book book) async {
-    try {
-      final r = await transport.request(
-        origin,
-        '/book/${Uri.encodeComponent(book.hash)}',
-        session: session,
-        timeout: const Duration(seconds: 20),
-      );
-      final match = RegExp(r'href="(https://reader\.[^"]+/read/[^"]+)"')
-          .firstMatch(r.body);
-      return match?.group(1);
-    } catch (_) {
+    final base = Uri.parse(origin);
+    String? normalizeReaderUrl(String raw) {
+      final cleaned = raw.trim().replaceAll(r'\/', '/').replaceAll('&amp;', '&');
+      if (cleaned.isEmpty) return null;
+      try {
+        var uri = base.resolve(cleaned);
+        if (uri.scheme == 'http') uri = uri.replace(scheme: 'https');
+        if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+          return null;
+        }
+        if (!uri.path.contains('/read/')) return null;
+        return uri.toString();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    String? extractFromHtml(String body) {
+      for (final pattern in [
+        RegExp(r'href="(https?://reader\.[^"]+/read/[^"]+)"'),
+        RegExp(r'href="(/read/[^"]+)"'),
+        RegExp(r'"readOnlineUrl"\s*:\s*"([^"]+)"'),
+        RegExp(r'"onlineReaderUrl"\s*:\s*"([^"]+)"'),
+      ]) {
+        final match = pattern.firstMatch(body);
+        if (match != null) {
+          final url = normalizeReaderUrl(match.group(1) ?? '');
+          if (url != null) return url;
+        }
+      }
       return null;
     }
+
+    // 1. 优先尝试 EAPI 图书详情中的 readOnlineUrl（最快、最省流量）。
+    if (book.downloadable) {
+      try {
+        final r = await transport.request(
+          origin,
+          '/eapi/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}',
+          session: session,
+          timeout: const Duration(seconds: 15),
+        );
+        final data = decode(r, requireSuccess: false);
+        final b = data['book'] is Map ? data['book'] as Map : data;
+        for (final key in ['readOnlineUrl', 'onlineReaderUrl', 'read_online_url']) {
+          final raw = textValue(b[key]);
+          final url = normalizeReaderUrl(raw);
+          if (url != null) return url;
+        }
+      } catch (_) {}
+    }
+
+    // 2. 兜底解析网页详情页中的在线阅读入口（支持 `/book/{id}/{hash}` 与 `/book/{hash}`）。
+    final paths = <String>[
+      if (book.id.isNotEmpty && book.hash.isNotEmpty)
+        '/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}',
+      if (book.hash.isNotEmpty) '/book/${Uri.encodeComponent(book.hash)}',
+    ];
+    for (final path in paths) {
+      try {
+        final r = await transport.request(
+          origin,
+          path,
+          session: session,
+          timeout: const Duration(seconds: 20),
+        );
+        final url = extractFromHtml(r.body);
+        if (url != null) return url;
+      } catch (_) {}
+    }
+    return null;
   }
 
   Future<String> fileUrl(String origin, Session session, Book book) async {
@@ -1142,11 +1199,69 @@ class LibraryApi {
     String format,
     String language, {
     int? yearFrom,
+  }) => _searchCore(
+    origin,
+    session,
+    query,
+    page,
+    format,
+    language,
+    yearFrom: yearFrom,
+  );
+
+  /// 带完整筛选条件（年份上限、排序方式）的搜索；未指定扩展筛选时委托给 [search]。
+  Future<BookPage> searchFiltered(
+    String origin,
+    Session? session,
+    String query,
+    int page,
+    String format,
+    String language, {
+    int? yearFrom,
+    int? yearTo,
+    String order = '',
+  }) {
+    if (yearTo == null && order.isEmpty) {
+      return search(
+        origin,
+        session,
+        query,
+        page,
+        format,
+        language,
+        yearFrom: yearFrom,
+      );
+    }
+    return _searchCore(
+      origin,
+      session,
+      query,
+      page,
+      format,
+      language,
+      yearFrom: yearFrom,
+      yearTo: yearTo,
+      order: order,
+    );
+  }
+
+  Future<BookPage> _searchCore(
+    String origin,
+    Session? session,
+    String query,
+    int page,
+    String format,
+    String language, {
+    int? yearFrom,
+    int? yearTo,
+    String order = '',
   }) async {
     final form = {'message': query, 'page': '$page', 'limit': '30'};
     if (format.isNotEmpty) form['extensions[]'] = format.toLowerCase();
     if (language.isNotEmpty) form['languages[]'] = language;
     if (yearFrom != null) form['yearFrom'] = '$yearFrom';
+    if (yearTo != null) form['yearTo'] = '$yearTo';
+    if (order.isNotEmpty) form['order'] = order;
     try {
       final r = await transport.request(
         origin,
@@ -1167,6 +1282,8 @@ class LibraryApi {
         format,
         language,
         yearFrom: yearFrom,
+        yearTo: yearTo,
+        order: order,
       );
     }
   }
@@ -1199,11 +1316,17 @@ class LibraryApi {
     String format,
     String language, {
     int? yearFrom,
+    int? yearTo,
+    String order = '',
   }) async {
     final params = <String>['page=$page'];
     if (format.isNotEmpty) params.add('extensions[]=${format.toLowerCase()}');
     if (language.isNotEmpty) params.add('languages[]=$language');
     if (yearFrom != null) params.add('yearFrom=$yearFrom');
+    if (yearTo != null) params.add('yearTo=$yearTo');
+    if (order.isNotEmpty) {
+      params.add('order=${Uri.encodeQueryComponent(order)}');
+    }
     final path = '/s/${Uri.encodeComponent(query)}?${params.join('&')}';
     final r = await transport.request(
       origin,

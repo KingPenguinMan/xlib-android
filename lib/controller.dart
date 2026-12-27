@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FontLoader;
 
 import 'api.dart';
+import 'cover_cache.dart';
 import 'domain.dart';
 import 'fonts.dart';
 import 'native.dart';
@@ -326,7 +327,9 @@ class ReaderController extends ChangeNotifier {
       directory = 'Download/Books',
       query = '',
       format = '',
-      language = '';
+      language = '',
+      searchOrder = '';
+  int? searchYearFrom, searchYearTo;
   String searchError = '', historyError = '', profileError = '';
   String booklistsError = '';
   bool booklistsLoading = false;
@@ -368,9 +371,23 @@ class ReaderController extends ChangeNotifier {
   final Set<String> _unmarkedIds = <String>{};
   bool bookmarksLoading = false;
   String bookmarksError = '';
+  DateTime? bookmarksSyncedAt;
   List<DownloadRecord> downloads = [];
   final Map<String, String> _downloadLinkCache = {};
   final Set<String> selectedDownloadIds = {};
+  final Set<String> _cachedOnlySections = {};
+
+  /// 查找本机已完成下载的对应记录（用于列表徽标与防重复下载扣额度）。
+  DownloadRecord? completedDownloadFor(Book book) {
+    for (final d in downloads) {
+      if (!d.complete) continue;
+      if (book.id.isNotEmpty && d.book.id == book.id) return d;
+      if (book.downloadable && d.book.ref == book.ref) return d;
+    }
+    return null;
+  }
+
+  bool isBookDownloaded(Book book) => completedDownloadFor(book) != null;
   BookPage? searchPage, historyPage;
   BooklistPage? booklistPage;
   BooklistPage? myBooklistPage;
@@ -655,6 +672,14 @@ class ReaderController extends ChangeNotifier {
         _historyCache = Map<String, dynamic>.from(cached);
         _restoreHistoryCache();
       }
+      // 初始化封面磁盘缓存并优先恢复首页分区缓存，实现冷启动秒出书单。
+      try {
+        final coverDir = await native.coverCacheDir();
+        if (coverDir.isNotEmpty) {
+          await CoverDiskCache.instance.configure(coverDir);
+        }
+      } catch (_) {}
+      await _restoreHomeSectionsCache();
       // 先恢复缓存的版本记录，进历史版本页立即可见，再由网络刷新。
       if (releases.isEmpty) releases = await loadCachedReleases();
       await refreshDownloads();
@@ -668,10 +693,11 @@ class ReaderController extends ChangeNotifier {
     });
     final scan = probeRoutes();
     await (_firstRoute?.future ?? scan);
+    if (healthyCount > 0) unawaited(_refreshCachedHomeSections());
     if (loggedIn && healthyCount > 0) unawaited(refreshPersonalDomains());
     if (loggedIn && healthyCount > 0) unawaited(loadProfile());
     if (loggedIn && healthyCount > 0) unawaited(loadRecommendations());
-    if (loggedIn && healthyCount > 0) unawaited(loadBookmarks());
+    if (loggedIn && healthyCount > 0) unawaited(loadBookmarks(pushLocal: true));
     if (loggedIn && historyPage != null && healthyCount > 0) {
       unawaited(_hydrateHistoryCovers());
     }
@@ -1089,6 +1115,8 @@ class ReaderController extends ChangeNotifier {
             ? api.unsaveBook(o, s, book.id)
             : api.saveBook(o, s, book.id),
       );
+      bookmarksSyncedAt = DateTime.now();
+      changed();
     } catch (_) {
       // 云端没同步成，回滚本地，避免本地和云端不一致。
       if (wasBookmarked) {
@@ -1103,8 +1131,10 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  /// 拉取 zlib 云端收藏，覆盖本地缓存（离线时仍可看上次同步的结果）。
-  Future<void> loadBookmarks() async {
+  /// 双向同步 zlib 云端收藏：
+  /// - [pushLocal] 为 true 时（登录后首次同步），把本机未同步的收藏补推到账号云端；
+  /// - 拉取云端全部收藏页并与本机合并保存。
+  Future<void> loadBookmarks({bool pushLocal = false}) async {
     if (bookmarksLoading || !loggedIn) return;
     bookmarksLoading = true;
     bookmarksError = '';
@@ -1112,11 +1142,31 @@ class ReaderController extends ChangeNotifier {
     try {
       final all = <Book>[];
       var page = 1;
-      while (true) {
+      while (page <= 20) {
         final result = await read((o, s) => api.savedBooks(o, s, page));
         all.addAll(result.books);
-        if (result.books.isEmpty || result.page >= result.totalPages) break;
+        if (result.books.isEmpty ||
+            (result.totalPages > 0 && result.page >= result.totalPages) ||
+            (result.totalPages <= 0 && result.books.length < 30)) {
+          break;
+        }
         page++;
+      }
+      final cloudIds = all.map((b) => b.id).where((id) => id.isNotEmpty).toSet();
+      if (pushLocal) {
+        for (final localBook in [...bookmarks]) {
+          if (localBook.id.isEmpty ||
+              _unmarkedIds.contains(localBook.id) ||
+              cloudIds.contains(localBook.id)) {
+            continue;
+          }
+          try {
+            await read((o, s) => api.saveBook(o, s, localBook.id));
+            cloudIds.add(localBook.id);
+          } catch (_) {
+            // 单本补推失败不阻塞其余云端收藏同步。
+          }
+        }
       }
       // 合并而不是覆盖：把本地「刚收藏、云端还没返回」的书保留下来，
       // 否则一次刷新就会把用户刚收藏的书刷掉（这是收藏丢失的根因）。
@@ -1133,6 +1183,7 @@ class ReaderController extends ChangeNotifier {
         if (seenIds.add(b.id)) merged.add(b);
       }
       bookmarks = merged;
+      bookmarksSyncedAt = DateTime.now();
       await persist();
     } catch (e) {
       bookmarksError = '$e';
@@ -1934,6 +1985,7 @@ class ReaderController extends ChangeNotifier {
     unawaited(refreshPersonalDomains());
     unawaited(loadProfile());
     unawaited(loadRecommendations());
+    unawaited(loadBookmarks(pushLocal: true));
   }
 
   Future<void> logout() async {
@@ -1958,6 +2010,7 @@ class ReaderController extends ChangeNotifier {
     bookmarks = [];
     _unmarkedIds.clear();
     bookmarksError = '';
+    bookmarksSyncedAt = null;
     booklistPage = null;
     myBooklistPage = null;
     favoriteBooklistPage = null;
@@ -1977,24 +2030,43 @@ class ReaderController extends ChangeNotifier {
     changed();
   }
 
+  /// 获取官方在线试读链接（不经过 `/dl/` 下载通道，不消耗每日下载额度）。
+  Future<String?> onlineReadUrl(Book book) =>
+      read<String?>((o, s) => api.readUrl(o, s, book));
+
   Future<void> search(
     String value, {
     int page = 1,
     String? fileFormat,
     String? lang,
+    int? yearFrom,
+    int? yearTo,
+    String? order,
+    bool clearYear = false,
   }) async {
     final input = value.trim();
     if (input.isEmpty) return;
+    final nextFormat = fileFormat ?? format;
+    final nextLang = lang ?? language;
+    final nextOrder = order ?? searchOrder;
+    final nextYearFrom = clearYear ? null : (yearFrom ?? searchYearFrom);
+    final nextYearTo = clearYear ? null : (yearTo ?? searchYearTo);
     final append =
         page > 1 &&
         query == input &&
-        (fileFormat == null || fileFormat == format) &&
-        (lang == null || lang == language);
+        nextFormat == format &&
+        nextLang == language &&
+        nextOrder == searchOrder &&
+        nextYearFrom == searchYearFrom &&
+        nextYearTo == searchYearTo;
     if (!append) searchPage = null;
     final previous = searchPage;
     query = input;
-    format = fileFormat ?? format;
-    language = lang ?? language;
+    format = nextFormat;
+    language = nextLang;
+    searchOrder = nextOrder;
+    searchYearFrom = nextYearFrom;
+    searchYearTo = nextYearTo;
     final generation = ++_searchGeneration;
     searching = true;
     searchError = '';
@@ -2004,10 +2076,30 @@ class ReaderController extends ChangeNotifier {
       // 未登录也能搜索：zlib 的搜索接口不需要账号。
       final result = loggedIn
           ? await read(
-              (o, s) => api.search(o, s, input, page, format, language),
+              (o, s) => api.searchFiltered(
+                o,
+                s,
+                input,
+                page,
+                format,
+                language,
+                yearFrom: searchYearFrom,
+                yearTo: searchYearTo,
+                order: searchOrder,
+              ),
             )
           : await readAnon(
-              (o) => api.search(o, null, input, page, format, language),
+              (o) => api.searchFiltered(
+                o,
+                null,
+                input,
+                page,
+                format,
+                language,
+                yearFrom: searchYearFrom,
+                yearTo: searchYearTo,
+                order: searchOrder,
+              ),
             );
       if (generation != _searchGeneration) return;
       final seen = <String>{...?previous?.books.map((book) => book.ref)};
@@ -2262,6 +2354,10 @@ class ReaderController extends ChangeNotifier {
       // 下拉刷新（重新拉第一页）时打乱顺序，保证刷新有肉眼可见的变化。
       sectionBooks[spec.id] = append ? merged : (merged..shuffle());
       sectionPages[spec.id] = result.page;
+      _cachedOnlySections.remove(spec.id);
+      if (!append && merged.isNotEmpty) {
+        unawaited(_saveHomeSectionsCache());
+      }
       // 分类页会明确给出「还有下一页」；搜索接口偶尔不给总页数，
       // 这时按是否返回了满页来兜底，避免只能看一页。
       final total = result.totalPages > 0
@@ -2270,7 +2366,10 @@ class ReaderController extends ChangeNotifier {
       sectionHasMore[spec.id] = result.page < total && result.books.isNotEmpty;
     } catch (error) {
       if (!_epochStillValid(spec.id, epoch)) return;
-      sectionErrors[spec.id] = '$error';
+      // 如果当前已有本地缓存书单，静默刷新失败时保留缓存不把界面覆盖成报错。
+      if ((sectionBooks[spec.id]?.isEmpty ?? true)) {
+        sectionErrors[spec.id] = '$error';
+      }
     } finally {
       // 只有当前代次能清加载状态，避免并发请求互相把状态踩掉。
       if (_epochStillValid(spec.id, epoch)) {
@@ -2278,6 +2377,65 @@ class ReaderController extends ChangeNotifier {
         changed();
       }
     }
+  }
+
+  Future<File?> _homeSectionsCacheFile() async {
+    try {
+      final dir = await native.filesDir();
+      if (dir.isEmpty) return null;
+      return File('$dir/home_sections_cache.json');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 冷启动先恢复上次缓存的首页分区书单，实现 0 等待首屏展示。
+  Future<void> _restoreHomeSectionsCache() async {
+    try {
+      final file = await _homeSectionsCacheFile();
+      if (file == null || !await file.exists()) return;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return;
+      final validIds = sections.map((s) => s.id).toSet();
+      for (final entry in decoded.entries) {
+        final id = '${entry.key}';
+        if (!validIds.contains(id) || entry.value is! List) continue;
+        final books = (entry.value as List)
+            .whereType<Map>()
+            .map((m) => Book.fromJson(Map<String, dynamic>.from(m)))
+            .where((b) => b.title.isNotEmpty)
+            .take(24)
+            .toList();
+        if (books.isNotEmpty) {
+          sectionBooks[id] = books;
+          sectionPages[id] = 1;
+          sectionHasMore[id] = true;
+          _cachedOnlySections.add(id);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveHomeSectionsCache() async {
+    try {
+      final file = await _homeSectionsCacheFile();
+      if (file == null) return;
+      final payload = <String, dynamic>{};
+      for (final entry in sectionBooks.entries) {
+        if (entry.value.isEmpty) continue;
+        payload[entry.key] = entry.value.take(24).map((b) => b.toJson()).toList();
+      }
+      if (payload.isEmpty) return;
+      await file.writeAsString(jsonEncode(payload), flush: true);
+    } catch (_) {}
+  }
+
+  /// 线路就绪后，在后台静默刷新首屏已用本地缓存展示的分区。
+  Future<void> _refreshCachedHomeSections() async {
+    if (healthyCount == 0 || _cachedOnlySections.isEmpty) return;
+    final first = sections.where((s) => _cachedOnlySections.contains(s.id)).firstOrNull;
+    if (first == null || sectionLoading.contains(first.id)) return;
+    await loadSection(first);
   }
 
   /// 加载"我的书单"（需要登录）。

@@ -86,6 +86,15 @@ class NativeBridge {
   Future<String> updateDir() async =>
       await channel.invokeMethod<String>('updateDir') ?? '';
 
+  /// 封面磁盘缓存目录（缓存目录，系统空间紧张时可安全清理）。
+  Future<String> coverCacheDir() async {
+    try {
+      return await channel.invokeMethod<String>('coverCacheDir') ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// 已下载字体的存放目录（应用私有 files 目录，卸载时清除）。
   Future<String> fontDir() async =>
       await channel.invokeMethod<String>('fontDir') ?? '';

@@ -1,18 +1,27 @@
 import 'package:bookisle/controller.dart';
 import 'package:bookisle/domain.dart';
 import 'package:bookisle/screens.dart';
-import 'package:bookisle/preview_loader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'search_download_test.dart' show MemoryBridge;
 
 class LocalController extends ReaderController {
+  int previewChecks = 0;
   LocalController() : super(native: MemoryBridge());
 
   // 详情页现在未登录会先弹登录；这个测试只验证详情 UI，直接模拟已登录。
   @override
   bool get loggedIn => true;
+
+  @override
+  Future<void> loadBookmarks({bool pushLocal = false}) async {}
+
+  @override
+  Future<String?> onlineReadUrl(Book book) async {
+    previewChecks++;
+    return null;
+  }
 
   // 收藏只落本地，测试里不访问网络。
   @override
@@ -65,13 +74,11 @@ void main() {
       await tester.tap(find.text('收起书名'));
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(detail).maxLines, 2);
-      await tester.ensureVisible(find.text('预览'));
-      await tester.tap(find.text('预览'));
+      await tester.ensureVisible(find.text('在线试读'));
+      await tester.tap(find.text('在线试读'));
       await tester.pumpAndSettle();
-      expect(find.byType(PreviewLoader), findsOneWidget);
+      expect(c.previewChecks, 1);
       expect(find.byType(AlertDialog), findsNothing);
-      await tester.pageBack();
-      await tester.pumpAndSettle();
       Navigator.of(tester.element(detail)).pop();
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('取消收藏'));

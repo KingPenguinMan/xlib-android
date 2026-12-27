@@ -1,0 +1,121 @@
+name: Release Signed Android APKs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.3.3; defaults to pubspec version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+
+      - name: Install dependencies and run tests
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter test --no-pub
+
+      - name: Resolve version and build split release APKs
+        id: build
+        run: |
+          VERSION=$(python3 -c "import re; print(re.search(r'(?m)^version:\s*(\d+\.\d+\.\d+)\+', open('pubspec.yaml').read()).group(1))")
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${VERSION}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mkdir -p build/private-symbols
+          flutter build apk --release --split-per-abi --obfuscate --no-pub \
+            --extra-gen-snapshot-options=--strip \
+            --split-debug-info=build/private-symbols
+
+      - name: Sign APKs with shared v3 rotation keystore
+        env:
+          ANDROID_LEGACY_KEYSTORE_B64: ${{ secrets.ANDROID_LEGACY_KEYSTORE_B64 }}
+          ANDROID_STABLE_P12_B64: ${{ secrets.ANDROID_STABLE_P12_B64 }}
+          ANDROID_LINEAGE_B64: ${{ secrets.ANDROID_LINEAGE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_LEGACY_KEYSTORE_B64 ANDROID_STABLE_P12_B64 ANDROID_LINEAGE_B64 ANDROID_KEYSTORE_PASS; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required signing secret: $var"
+              exit 1
+            fi
+          done
+
+          SIGN_DIR="$RUNNER_TEMP/z-lib-sign"
+          OUT_DIR="$RUNNER_TEMP/release-out"
+          mkdir -p "$SIGN_DIR" "$OUT_DIR"
+          chmod 700 "$SIGN_DIR"
+
+          printf '%s' "$ANDROID_LEGACY_KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$SIGN_DIR/legacy.keystore"
+          printf '%s' "$ANDROID_STABLE_P12_B64" | tr -d ' \r\n' | base64 -d > "$SIGN_DIR/stable.p12"
+          printf '%s' "$ANDROID_LINEAGE_B64" | tr -d ' \r\n' | base64 -d > "$SIGN_DIR/lineage.bin"
+          printf '%s\n' "$(printf '%s' "$ANDROID_KEYSTORE_PASS" | tr -d '\r\n')" > "$SIGN_DIR/keystore.pass"
+          chmod 600 "$SIGN_DIR"/*
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            IN_APK="build/app/outputs/flutter-apk/app-${ABI}-release.apk"
+            OUT_APK="$OUT_DIR/z-lib-android-v${VERSION}-${ABI}.apk"
+            "$APKSIGNER" sign \
+              --out "$OUT_APK" \
+              --v4-signing-enabled false \
+              --rotation-min-sdk-version 28 \
+              --lineage "$SIGN_DIR/lineage.bin" \
+              --ks "$SIGN_DIR/legacy.keystore" --ks-pass pass:android \
+              --next-signer \
+              --ks "$SIGN_DIR/stable.p12" --ks-pass "file:$SIGN_DIR/keystore.pass" \
+              "$IN_APK"
+            "$APKSIGNER" verify --print-certs "$OUT_APK"
+          done
+
+          (cd "$OUT_DIR" && sha256sum z-lib-android-v${VERSION}-*.apk > SHA256SUMS.txt)
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Clean temporary signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/z-lib-sign"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/release-out"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT_DIR"/* --clobber
+          else
+            gh release create "$TAG" "$OUT_DIR"/* \
+              --title "xlib Android ${TAG}" \
+              --generate-notes
+          fi

@@ -9,7 +9,6 @@ import 'eink.dart';
 import 'fonts.dart';
 import 'native.dart';
 import 'patch.dart';
-import 'preview_loader.dart';
 import 'author_page.dart';
 import 'tip_page.dart';
 import 'reviews_page.dart';
@@ -151,30 +150,61 @@ class _SearchScreenState extends State<SearchScreen>
     ReaderController controller,
     Book book,
     double width,
-  ) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: InkWell(
-      onTap: () => showBookDetails(context, controller, book),
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          BookCover(book, width: width, height: width * 1.42),
-          const SizedBox(height: 4),
-          Text(
-            book.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 13,
-              height: 1.35,
-              fontWeight: FontWeight.w600,
+  ) {
+    final downloaded = controller.isBookDownloaded(book);
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        onTap: () => showBookDetails(context, controller, book),
+        borderRadius: BorderRadius.circular(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Stack(
+              children: [
+                BookCover(book, width: width, height: width * 1.42),
+                if (downloaded)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer.withValues(alpha: .94),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '已下载',
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 4),
+            Text(
+              book.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.35,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -515,36 +545,121 @@ class _SearchPageState extends State<SearchPage> {
         ),
         if (scope != SearchScope.weread)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: DropdownButtonFormField<String>(
-              initialValue: widget.controller.format,
-              decoration: const InputDecoration(
-                labelText: 'xlib 书籍格式',
-                isDense: true,
-              ),
-              items: [
-                const DropdownMenuItem(value: '', child: Text('全部格式')),
-                for (final format in [
-                  'EPUB',
-                  'PDF',
-                  'MOBI',
-                  'AZW3',
-                  'AZW',
-                  'TXT',
-                  'FB2',
-                  'DJVU',
-                  'CBZ',
-                  'CBR',
-                ])
-                  DropdownMenuItem(
-                    value: format.toLowerCase(),
-                    child: Text(format),
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilterChip(
+                    label: const Text('仅中文'),
+                    selected: widget.controller.language == 'chinese',
+                    onSelected: (on) {
+                      setState(() {
+                        widget.controller.language = on ? 'chinese' : '';
+                      });
+                      if (input.text.trim().isNotEmpty) submit();
+                    },
                   ),
-              ],
-              onChanged: (value) {
-                widget.controller.format = value ?? '';
-                if (input.text.trim().isNotEmpty) submit();
-              },
+                  const SizedBox(width: 6),
+                  for (final fmt in const ['epub', 'pdf', 'mobi']) ...[
+                    ChoiceChip(
+                      label: Text(fmt.toUpperCase()),
+                      selected: widget.controller.format == fmt,
+                      onSelected: (on) {
+                        setState(() {
+                          widget.controller.format = on ? fmt : '';
+                        });
+                        if (input.text.trim().isNotEmpty) submit();
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  PopupMenuButton<String>(
+                    tooltip: '更多格式',
+                    onSelected: (val) {
+                      setState(() => widget.controller.format = val);
+                      if (input.text.trim().isNotEmpty) submit();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: '', child: Text('全部格式')),
+                      PopupMenuItem(value: 'epub', child: Text('EPUB')),
+                      PopupMenuItem(value: 'pdf', child: Text('PDF')),
+                      PopupMenuItem(value: 'mobi', child: Text('MOBI')),
+                      PopupMenuItem(value: 'azw3', child: Text('AZW3')),
+                      PopupMenuItem(value: 'txt', child: Text('TXT')),
+                      PopupMenuItem(value: 'fb2', child: Text('FB2')),
+                      PopupMenuItem(value: 'djvu', child: Text('DJVU')),
+                    ],
+                    child: Chip(
+                      avatar: const Icon(Icons.filter_alt_outlined, size: 16),
+                      label: Text(
+                        const {'', 'epub', 'pdf', 'mobi'}
+                                .contains(widget.controller.format)
+                            ? '更多格式'
+                            : widget.controller.format.toUpperCase(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  PopupMenuButton<int?>(
+                    tooltip: '按出版年份筛选',
+                    onSelected: (years) {
+                      setState(() {
+                        if (years == null || years <= 0) {
+                          widget.controller.searchYearFrom = null;
+                          widget.controller.searchYearTo = null;
+                        } else {
+                          widget.controller.searchYearFrom =
+                              DateTime.now().year - years + 1;
+                          widget.controller.searchYearTo = null;
+                        }
+                      });
+                      if (input.text.trim().isNotEmpty) submit();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 0, child: Text('全部年份')),
+                      PopupMenuItem(value: 3, child: Text('近 3 年')),
+                      PopupMenuItem(value: 5, child: Text('近 5 年')),
+                      PopupMenuItem(value: 10, child: Text('近 10 年')),
+                    ],
+                    child: Chip(
+                      avatar: const Icon(Icons.calendar_today_outlined, size: 15),
+                      label: Text(
+                        widget.controller.searchYearFrom == null
+                            ? '年份'
+                            : '${widget.controller.searchYearFrom}+',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  PopupMenuButton<String>(
+                    tooltip: '排序方式',
+                    onSelected: (order) {
+                      setState(() => widget.controller.searchOrder = order);
+                      if (input.text.trim().isNotEmpty) submit();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: '', child: Text('默认相关性')),
+                      PopupMenuItem(value: 'popular', child: Text('最热门')),
+                      PopupMenuItem(value: 'year', child: Text('最新出版')),
+                      PopupMenuItem(value: 'date', child: Text('最新入库')),
+                      PopupMenuItem(value: 'title', child: Text('按书名排序')),
+                    ],
+                    child: Chip(
+                      avatar: const Icon(Icons.sort_rounded, size: 16),
+                      label: Text(
+                        switch (widget.controller.searchOrder) {
+                          'popular' => '最热门',
+                          'year' => '最新出版',
+                          'date' => '最新入库',
+                          'title' => '按书名',
+                          _ => '排序',
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         if (scope != SearchScope.zlib && !connected)
@@ -698,6 +813,7 @@ class _SearchPageState extends State<SearchPage> {
                           final book = c.searchPage!.books[index];
                           return BookTile(
                             book,
+                            downloaded: c.isBookDownloaded(book),
                             onTap: () => showBookDetails(context, c, book),
                             trailing: BookAction(book: book, controller: c),
                           );
@@ -872,9 +988,27 @@ class BookAction extends StatelessWidget {
   const BookAction({super.key, required this.book, required this.controller});
   @override
   Widget build(BuildContext context) {
+    final existing = controller.completedDownloadFor(book);
     final busy =
         controller.resolvingDownloads.contains(book.id) ||
         controller.downloads.any((d) => d.active && d.book.id == book.id);
+    if (existing != null && !busy) {
+      return IconButton(
+        tooltip: '已下载 · 直接打开',
+        onPressed: () => guarded(context, () async {
+          if (await controller.native.fileAvailable(existing.uri)) {
+            await controller.native.openFile(existing);
+          } else {
+            if (!context.mounted) return;
+            await requestBookDownload(context, controller, book);
+          }
+        }),
+        icon: Icon(
+          Icons.file_open_outlined,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+      );
+    }
     return IconButton(
       tooltip: busy ? '下载中' : '下载',
       onPressed: busy
@@ -3130,7 +3264,7 @@ class ProfileScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 14),
-                    const Expanded(child: Text('登录后搜索、下载并同步账户历史记录')),
+                    const Expanded(child: Text('登录后可下载图书、同步云端收藏与历史')),
                     FilledButton(
                       onPressed: () => showLogin(context, c),
                       child: const Text('登录'),
@@ -3264,14 +3398,16 @@ class ProfileScreen extends StatelessWidget {
                 minTileHeight: 56,
                 dense: false,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: const Icon(Icons.coffee_outlined),
-                title: const Text('回血'),
+                leading: const Icon(Icons.volunteer_activism_outlined),
+                title: const Text('捐赠'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
                   final navigator = Navigator.of(context);
                   navigator.pop();
                   navigator.push(
-                    MaterialPageRoute<void>(builder: (_) => const TipPage()),
+                    MaterialPageRoute<void>(
+                      builder: (_) => TipPage(controller: c),
+                    ),
                   );
                 },
               ),
@@ -3318,67 +3454,147 @@ class ErrorPanel extends StatelessWidget {
   );
 }
 
-class BookmarksPage extends StatelessWidget {
+class BookmarksPage extends StatefulWidget {
   final ReaderController controller;
   const BookmarksPage({super.key, required this.controller});
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('我的收藏')),
-    body: SafeArea(
-      child: ListenableBuilder(
-        listenable: controller,
-        builder: (context, _) {
-          final books = controller.bookmarks;
-          if (controller.bookmarksLoading && books.isEmpty) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          return RefreshIndicator(
-            onRefresh: controller.loadBookmarks,
-            child: books.isEmpty
-                ? ListView(
+  State<BookmarksPage> createState() => _BookmarksPageState();
+}
+
+class _BookmarksPageState extends State<BookmarksPage> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.controller.loggedIn) {
+      unawaited(widget.controller.loadBookmarks(pushLocal: true));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('我的收藏'),
+        actions: [
+          if (c.loggedIn)
+            IconButton(
+              tooltip: '同步云端收藏',
+              onPressed: c.bookmarksLoading
+                  ? null
+                  : () => c.loadBookmarks(pushLocal: true),
+              icon: const Icon(Icons.sync_rounded),
+            ),
+        ],
+      ),
+      body: SafeArea(
+        child: ListenableBuilder(
+          listenable: c,
+          builder: (context, _) {
+            final books = c.bookmarks;
+            final scheme = Theme.of(context).colorScheme;
+            final syncLabel = !c.loggedIn
+                ? '未登录 · 当前仅保存在本机，登录后自动同步到 Z-Library 账号'
+                : c.bookmarksLoading
+                ? '正在与 Z-Library 账号同步收藏…'
+                : c.bookmarksError.isNotEmpty
+                ? '同步失败：${c.bookmarksError}'
+                : '已同步至 Z-Library 账号（${books.length} 本）· 下拉可刷新';
+            if (c.bookmarksLoading && books.isEmpty) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            return Column(
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  color: scheme.surfaceContainerLow,
+                  child: Row(
                     children: [
-                      const SizedBox(height: 140),
-                      Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Text(
-                            controller.loggedIn
-                                ? (controller.bookmarksError.isNotEmpty
-                                      ? '收藏同步失败：${controller.bookmarksError}\n下拉可重试'
-                                      : '还没有收藏，可在书籍详情页点「收藏」添加')
-                                : '还没有收藏。登录后收藏会同步到你的 zlib 账号，换设备登录也能看到。',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
+                      Icon(
+                        c.loggedIn
+                            ? (c.bookmarksError.isNotEmpty
+                                  ? Icons.cloud_off_rounded
+                                  : Icons.cloud_done_outlined)
+                            : Icons.phone_android_rounded,
+                        size: 16,
+                        color: c.bookmarksError.isNotEmpty
+                            ? scheme.error
+                            : scheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          syncLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
                     ],
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: books.length,
-                    itemBuilder: (context, index) {
-                      final book = books[index];
-                      return BookTile(
-                        book,
-                        key: ValueKey(book.ref),
-                        onTap: () => showBookDetails(context, controller, book),
-                        trailing: IconButton(
-                          tooltip: '取消收藏',
-                          icon: const Icon(Icons.bookmark_rounded),
-                          onPressed: () => guarded(context, () async {
-                            await controller.toggleBookmark(book);
-                          }),
-                        ),
-                      );
-                    },
                   ),
-          );
-        },
+                ),
+                if (c.bookmarksLoading) const LinearProgressIndicator(minHeight: 2),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: () => c.loadBookmarks(pushLocal: true),
+                    child: books.isEmpty
+                        ? ListView(
+                            children: [
+                              const SizedBox(height: 120),
+                              Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 32,
+                                  ),
+                                  child: Text(
+                                    c.loggedIn
+                                        ? (c.bookmarksError.isNotEmpty
+                                              ? '收藏同步失败：${c.bookmarksError}\n下拉可重试'
+                                              : '还没有收藏，可在书籍详情页点「收藏」添加')
+                                        : '还没有收藏。登录后收藏会双向同步到你的 Z-Library 账号，换设备登录也能看到。',
+                                    textAlign: TextAlign.center,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(12),
+                            itemCount: books.length,
+                            itemBuilder: (context, index) {
+                              final book = books[index];
+                              return BookTile(
+                                book,
+                                key: ValueKey(book.ref),
+                                downloaded: c.isBookDownloaded(book),
+                                onTap: () => showBookDetails(context, c, book),
+                                trailing: IconButton(
+                                  tooltip: '取消收藏',
+                                  icon: const Icon(Icons.bookmark_rounded),
+                                  onPressed: () => guarded(context, () async {
+                                    await c.toggleBookmark(book);
+                                  }),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 Future<void> showBookDetails(
@@ -3415,12 +3631,48 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
   late Book book;
   bool titleExpanded = false;
   bool loading = true;
+  bool _previewLoading = false;
   String error = '';
   @override
   void initState() {
     super.initState();
     book = widget.initial;
     unawaited(load());
+  }
+
+  /// 调用 Z-Library 官方在线阅读器试读（不经过下载通道，不扣每日下载额度）。
+  Future<void> _openOnlinePreview(BuildContext context) async {
+    if (_previewLoading) return;
+    final c = widget.controller;
+    if (!c.loggedIn) {
+      await showLogin(context, c);
+      if (!c.loggedIn || !mounted || !context.mounted) return;
+    }
+    setState(() => _previewLoading = true);
+    try {
+      final url = await c.onlineReadUrl(book);
+      if (!mounted || !context.mounted) return;
+      if (url == null || url.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('这本书暂不支持 Z-Library 官方在线试读，可直接下载后阅读')),
+        );
+        return;
+      }
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WebViewPage(
+            url: url,
+            title: '在线试读 · ${book.title}',
+            session: c.session,
+            extraCookieOrigin: c.activeOrigin,
+            allowZoom: true,
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _previewLoading = false);
+    }
   }
 
   Future<void> load() async {
@@ -3735,6 +3987,8 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
             LayoutBuilder(
               builder: (context, constraints) {
                 final saved = widget.controller.bookmarked(book);
+                final existingDownload =
+                    widget.controller.completedDownloadFor(book);
                 final actions = <Widget>[
                   IconButton.outlined(
                     tooltip: saved ? '取消收藏' : '收藏',
@@ -3749,36 +4003,71 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                     onPressed: () => _addToBooklist(context),
                     icon: const Icon(Icons.playlist_add),
                   ),
-                  if (book.downloadable &&
-                      {'EPUB', 'PDF'}.contains(book.extension))
+                  if (book.downloadable)
                     OutlinedButton.icon(
-                      onPressed: () => Navigator.push<void>(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => PreviewLoader(
-                            controller: widget.controller,
-                            book: book,
-                          ),
-                        ),
-                      ),
-                      icon: const Icon(
-                        Icons.chrome_reader_mode_outlined,
-                        size: 18,
-                      ),
-                      label: const Text('预览'),
+                      onPressed: _previewLoading
+                          ? null
+                          : () => guarded(
+                              context,
+                              () => _openOnlinePreview(context),
+                            ),
+                      icon: _previewLoading
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(
+                              Icons.chrome_reader_mode_outlined,
+                              size: 18,
+                            ),
+                      label: Text(_previewLoading ? '获取中…' : '在线试读'),
                     ),
-                  FilledButton.icon(
-                    onPressed: () => guarded(context, () async {
-                      final queued = await requestBookDownload(
-                        context,
-                        widget.controller,
-                        book,
-                      );
-                      if (queued && context.mounted) Navigator.pop(context);
-                    }),
-                    icon: const Icon(Icons.download_rounded, size: 18),
-                    label: const Text('下载'),
-                  ),
+                  if (existingDownload != null) ...[
+                    FilledButton.icon(
+                      onPressed: () => guarded(context, () async {
+                        if (await widget.controller.native
+                            .fileAvailable(existingDownload.uri)) {
+                          await widget.controller.native
+                              .openFile(existingDownload);
+                        } else {
+                          if (!context.mounted) return;
+                          final queued = await requestBookDownload(
+                            context,
+                            widget.controller,
+                            book,
+                          );
+                          if (queued && context.mounted) Navigator.pop(context);
+                        }
+                      }),
+                      icon: const Icon(Icons.menu_book_rounded, size: 18),
+                      label: const Text('直接打开'),
+                    ),
+                    IconButton.outlined(
+                      tooltip: '重新下载',
+                      onPressed: () => guarded(context, () async {
+                        final queued = await requestBookDownload(
+                          context,
+                          widget.controller,
+                          book,
+                        );
+                        if (queued && context.mounted) Navigator.pop(context);
+                      }),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                    ),
+                  ] else
+                    FilledButton.icon(
+                      onPressed: () => guarded(context, () async {
+                        final queued = await requestBookDownload(
+                          context,
+                          widget.controller,
+                          book,
+                        );
+                        if (queued && context.mounted) Navigator.pop(context);
+                      }),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text('下载'),
+                    ),
                 ];
                 if (constraints.maxWidth <
                     300 * MediaQuery.textScalerOf(context).scale(1)) {

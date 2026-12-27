@@ -171,6 +171,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "openFile" -> openFile(call.arguments as Map<*, *>, result)
                 "updateDir" -> result.success(File(cacheDir, "updates").apply { mkdirs() }.absolutePath)
+                "coverCacheDir" -> result.success(File(cacheDir, "cover_cache").apply { mkdirs() }.absolutePath)
                 "installApk" -> installApk(call.arguments as? String ?: "", result)
                 "shareFile" -> shareFile(call.arguments as Map<*, *>, result)
                 "removeRecord" -> {

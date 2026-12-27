@@ -133,11 +133,34 @@ jobs:
           TAG: ${{ steps.build.outputs.tag }}
           VERSION: ${{ steps.build.outputs.version }}
         run: |
+          set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/release-out"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          python3 - "$TAG" "$NOTES_FILE" <<'PY'
+          import json, sys
+          tag, out_path = sys.argv[1], sys.argv[2]
+          try:
+              items = json.load(open('releases.json', encoding='utf-8'))
+          except Exception:
+              items = []
+          for item in items:
+              if item.get('tag_name') == tag and item.get('body'):
+                  with open(out_path, 'w', encoding='utf-8') as f:
+                      f.write(item['body'])
+                  break
+          PY
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$OUT_DIR"/* --clobber
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --title "xlib ${VERSION}" --notes-file "$NOTES_FILE"
+            fi
+          elif [ -s "$NOTES_FILE" ]; then
+            gh release create "$TAG" "$OUT_DIR"/* \
+              --title "xlib ${VERSION}" \
+              --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" "$OUT_DIR"/* \
-              --title "xlib Android ${TAG}" \
+              --title "xlib ${VERSION}" \
               --generate-notes
           fi

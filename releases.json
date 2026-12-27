@@ -1,5 +1,43 @@
 [
   {
+    "tag_name": "v0.3.3",
+    "name": "xlib 0.3.3",
+    "body": "# xlib 0.3.3 正式版\n\n本次更新是一次全方位的流畅度与稳定性大升级，重点解决了线路不稳定、在线试读失败、切页掉帧等问题，并全新整理了设置与同步体验。\n\n## 核心升级\n\n- **切页更丝滑**：彻底优化了底部切换、主题渲染与液态玻璃动效，消除切页掉帧，二级页面支持左边缘右滑返回。\n- **线路更稳、直连更快**：新增多源云端动态线路与自动并发探测，遇到拦截或超时无感切线；检查更新与热补丁接入国内多路高速镜像，免梯子也能秒级获取。\n- **断点续传与防重下载**：图书下载支持暂停、继续与断点续传，已下载过的图书直接显示「直接打开」避免重复耗额度；应用内更新同样支持断点续传与 SHA-256 完整性校验。\n- **在线试读与未登录畅逛**：全面修复在线试读打不开的问题；未登录状态下也能顺畅搜索、看简介、逛作者页、查看相似推荐并直接在线试读；注册与找回密码可直接在应用内完成。\n- **云端收藏同步 & 搜索筛选**：我的收藏升级为双向云端同步，换设备不丢藏书；搜索新增仅中文、格式、年份与排序筛选；详情页支持切换同书其他格式版本。\n- **首页秒开与全新设置页**：首页栏目与封面图接入本地缓存，启动秒开且更省流量；独立「设置」页面清晰收纳外观、下载、缓存清理、线路与历史版本。\n\n## 支持我们继续维护 ☕\n\nxlib 由两位开发者在业余时间共同维护，**永久免费、开源、无广告**。日常寻找可用线路、对抗防护墙、适配系统与修补问题都需要投入不少时间与精力：\n\n- 如果 xlib 帮到了你，欢迎在应用内 **「我的 → 设置 → 捐赠」** 一键保存赞赏码请我们喝杯咖啡（金额随意，点一下即可直达微信扫一扫）；\n- 不方便打赏也没关系，去 [GitHub 仓库](https://github.com/KingPenguinMan/xlib-android) 点一颗免费的 **Star**，就能让更多爱看书的朋友看到它，这也是我们持续更新的最大动力！\n- 捐赠页底部也保留了 Z-Library 官方捐款直达入口，支持书库官方运营并提升每日下载额度。\n\n## 下载\n\n**普通彩色版**\n- `xlib-android-v0.3.3-arm64-v8a.apk`（绝大多数现代 64 位手机，推荐）\n- `xlib-android-v0.3.3-armeabi-v7a.apk`（老款 32 位手机）\n- `xlib-android-v0.3.3-x86_64.apk`（电脑安卓模拟器）\n\n**墨水屏专版（Kindle / 电纸书）**\n- `xlib-kindle-v0.3.3-arm64-v8a.apk`\n- `xlib-kindle-v0.3.3-armeabi-v7a.apk`\n- `xlib-kindle-v0.3.3-x86_64.apk`\n\n本次全部安装包已采用正式共享签名轮换，**官方 0.3.2 及之前版本用户可直接覆盖安装，数据不会丢失**。校验和见 `SHA256SUMS.txt`。",
+    "created_at": "2026-12-28T01:55:00+08:00",
+    "prerelease": false,
+    "draft": false,
+    "assets": [
+      {
+        "name": "xlib-android-v0.3.3-arm64-v8a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-android-v0.3.3-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-android-v0.3.3-armeabi-v7a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-android-v0.3.3-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-android-v0.3.3-x86_64.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-android-v0.3.3-x86_64.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.3-arm64-v8a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-kindle-v0.3.3-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.3-armeabi-v7a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-kindle-v0.3.3-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.3-x86_64.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-kindle-v0.3.3-x86_64.apk"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/SHA256SUMS.txt"
+      }
+    ]
+  },
+  {
     "tag_name": "v0.3.2",
     "name": "xlib 0.3.2",
     "body": "- 字体：内置多款字体，可自行导入 TTF / OTF / TTC，字号、宽度、粗细可微调。\n- 主题：新增多种主题风格，液态玻璃背景可换色。\n- 补丁：新增补丁功能，部分优化不用更新版本也能生效。\n- 其他：线路自动切换、搜索更稳、版本记录显示更稳定，修复若干问题。\n\n构建版本：0.3.2。普通版与墨水屏版，各提供 ARM 32 / 64 位安装包。",

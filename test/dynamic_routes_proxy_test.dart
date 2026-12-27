@@ -39,6 +39,28 @@ class _ProxyTestBridge extends NativeBridge {
   Future<Uint8List?> httpGetBytes(String url) async => httpResponses[url];
 }
 
+class _SlowMirrorBridge extends NativeBridge {
+  final String slowUrl;
+  final String fastUrl;
+  final Uint8List fastBody;
+
+  _SlowMirrorBridge({
+    required this.slowUrl,
+    required this.fastUrl,
+    required this.fastBody,
+  });
+
+  @override
+  Future<Uint8List?> httpGetBytes(String url) async {
+    if (url == slowUrl) {
+      await Future<void>.delayed(const Duration(seconds: 5));
+      return null;
+    }
+    if (url == fastUrl) return fastBody;
+    return null;
+  }
+}
+
 class _DynamicRoutesApi extends LibraryApi {
   final Map<String, int> latencies;
   final List<String> probedOrigins = [];
@@ -140,6 +162,28 @@ void main() {
       );
       final hosts = await fetchRemoteRoutes(bridge, urls: urls);
       expect(hosts, ['cloud-alive.example']);
+    });
+
+    test('fetchRemoteRoutes returns fastest valid mirror without waiting for slow mirrors', () async {
+      final urls = [
+        'https://blocked-slow.example/routes.json',
+        'https://fast-cdn.example/routes.json',
+      ];
+      final bridge = _SlowMirrorBridge(
+        slowUrl: urls[0],
+        fastUrl: urls[1],
+        fastBody: Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'schema': 1,
+              'hosts': ['fast-cloud.example'],
+            }),
+          ),
+        ),
+      );
+      final hosts = await fetchRemoteRoutes(bridge, urls: urls)
+          .timeout(const Duration(seconds: 1));
+      expect(hosts, ['fast-cloud.example']);
     });
   });
 

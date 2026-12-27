@@ -1,3 +1,4 @@
+import 'dart:async' show Completer, unawaited;
 import 'dart:convert' show jsonDecode, utf8;
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -5,9 +6,10 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'api.dart';
 import 'native.dart';
 
-/// 云端动态线路清单地址：优先国内直连可达的 Gitee 与 jsDelivr CDN，GitHub raw 兜底。
+/// 云端动态线路清单地址：多组国内直连友好的 jsDelivr 节点与 GitHub raw 并行竞速。
 const remoteRoutesUrls = <String>[
-  'https://gitee.com/Gjbone/zlib-android/raw/master/routes.json',
+  'https://fastly.jsdelivr.net/gh/KingPenguinMan/xlib-android@main/routes.json',
+  'https://gcore.jsdelivr.net/gh/KingPenguinMan/xlib-android@main/routes.json',
   'https://cdn.jsdelivr.net/gh/KingPenguinMan/xlib-android@main/routes.json',
   'https://raw.githubusercontent.com/KingPenguinMan/xlib-android/main/routes.json',
 ];
@@ -33,23 +35,41 @@ List<String> parseRemoteRoutes(String body) {
   }
 }
 
-/// 通过 Android 原生网络栈（自动适配系统代理 / 自定义代理）拉取云端动态线路清单。
+/// 并发竞速拉取云端动态线路清单，首个返回合法非空清单的镜像立即胜出；
 /// 全部源均不可达时返回 null。
 Future<List<String>?> fetchRemoteRoutes(
   NativeBridge native, {
   List<String> urls = remoteRoutesUrls,
 }) async {
-  for (final url in urls) {
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https') continue;
-    try {
-      final bytes = await native.httpGetBytes(url);
-      if (bytes == null || bytes.isEmpty) continue;
-      final hosts = parseRemoteRoutes(utf8.decode(bytes, allowMalformed: true));
-      if (hosts.isNotEmpty) return hosts;
-    } catch (e) {
-      debugPrint('[routes] fetch remote fail $url: $e');
-    }
+  final validUrls = [
+    for (final url in urls)
+      if (Uri.tryParse(url)?.scheme == 'https') url,
+  ];
+  if (validUrls.isEmpty) return null;
+  final winner = Completer<List<String>?>();
+  var remaining = validUrls.length;
+  for (final url in validUrls) {
+    unawaited(() async {
+      try {
+        final bytes = await native.httpGetBytes(url);
+        if (bytes != null && bytes.isNotEmpty) {
+          final hosts = parseRemoteRoutes(
+            utf8.decode(bytes, allowMalformed: true),
+          );
+          if (hosts.isNotEmpty && !winner.isCompleted) {
+            winner.complete(hosts);
+            return;
+          }
+        }
+      } catch (e) {
+        debugPrint('[routes] fetch remote fail $url: $e');
+      } finally {
+        remaining--;
+        if (remaining == 0 && !winner.isCompleted) {
+          winner.complete(null);
+        }
+      }
+    }());
   }
-  return null;
+  return winner.future;
 }

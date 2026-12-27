@@ -627,10 +627,10 @@ Future<void> _showProxyDialog(BuildContext context, ReaderController c) async {
                   switch (selectedMode) {
                     'direct' => '强制忽略系统代理，全部请求直接连接。',
                     'custom' =>
-                      '全局请求（选线、搜书、封面、下载）均走此 HTTP 代理。雷电模拟器连电脑代理请先开启「允许局域网连接」。',
+                      '全局请求（选线、搜书、封面、下载）均走此 HTTP 代理。',
                     _ =>
                       c.detectedSystemProxy.isEmpty
-                          ? '当前未检测到系统代理。若电脑开了 Clash / v2rayN，可切到「手动代理」填入宿主机代理端口。'
+                          ? '默认自动跟随系统代理（当前未检测到系统代理）。'
                           : '已自动检测到系统代理：${c.detectedSystemProxy}',
                   },
                   style: Theme.of(dialog).textTheme.bodySmall,
@@ -643,27 +643,9 @@ Future<void> _showProxyDialog(BuildContext context, ReaderController c) async {
                     keyboardType: TextInputType.url,
                     decoration: const InputDecoration(
                       labelText: 'HTTP 代理地址',
-                      hintText: '10.0.2.2:7890',
+                      hintText: '127.0.0.1:7890',
+                      helperText: '格式：主机:端口（例如 127.0.0.1:7890）',
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      ActionChip(
-                        label: const Text('10.0.2.2:7890 (Clash)'),
-                        onPressed: () {
-                          textController.text = '10.0.2.2:7890';
-                        },
-                      ),
-                      ActionChip(
-                        label: const Text('10.0.2.2:10809 (v2rayN)'),
-                        onPressed: () {
-                          textController.text = '10.0.2.2:10809';
-                        },
-                      ),
-                    ],
                   ),
                 ],
               ],
@@ -957,19 +939,27 @@ Future<void> showRoutes(
                     },
                   ),
                   PopupMenuButton<String>(
-                    tooltip: '迁移线路',
+                    tooltip: '线路迁移与更多',
                     icon: const Icon(Icons.import_export),
                     enabled: !c.migratingRoutes,
-                    onSelected: (action) => guarded(
-                      context,
-                      () => _migrateRoutes(context, c, action),
-                    ),
+                    onSelected: (action) {
+                      if (action == 'proxy') {
+                        _showProxyDialog(context, c);
+                        return;
+                      }
+                      guarded(
+                        context,
+                        () => _migrateRoutes(context, c, action),
+                      );
+                    },
                     itemBuilder: (_) => const [
                       PopupMenuItem(value: 'backup', child: Text('备份到账号')),
                       PopupMenuItem(value: 'restore', child: Text('从账号恢复')),
                       PopupMenuDivider(),
                       PopupMenuItem(value: 'export', child: Text('复制线路迁移码')),
                       PopupMenuItem(value: 'import', child: Text('从剪贴板导入')),
+                      PopupMenuDivider(),
+                      PopupMenuItem(value: 'proxy', child: Text('网络代理设置')),
                     ],
                   ),
                   IconButton(
@@ -1002,42 +992,7 @@ Future<void> showRoutes(
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Card(
-                margin: EdgeInsets.zero,
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(
-                    c.proxyMode == 'direct'
-                        ? Icons.bolt_rounded
-                        : Icons.router_outlined,
-                    color: c.effectiveProxy.isNotEmpty
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                  ),
-                  title: Text(
-                    '网络代理：${c.proxySummary}',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    switch (c.proxyMode) {
-                      'direct' => '已强制直连，忽略系统代理',
-                      'custom' => '全局流量（搜书、封面、下载）均走此代理',
-                      _ =>
-                        c.detectedSystemProxy.isEmpty
-                            ? '雷电模拟器连电脑代理可点此填入 10.0.2.2:7890'
-                            : '已自动穿透系统代理，点此可改为手动或直连',
-                    },
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _showProxyDialog(context, c),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 10, 24, 10),
+              padding: const EdgeInsets.fromLTRB(24, 16, 24, 14),
               child: Text(
                 c.automatic
                     ? '优先使用个人专属域名与稳定线路，波动失败时自动暂避并切换；全部不可用时会自动重测。'
@@ -1059,7 +1014,7 @@ Future<void> showRoutes(
                       child: Padding(
                         padding: const EdgeInsets.all(16),
                         child: Text(
-                          '当前没有连通的线路。若使用电脑代理（Clash / v2rayN），请点上方「网络代理」切到手动代理并填入 10.0.2.2:端口（确保电脑端已开启允许局域网连接）。',
+                          '当前没有连通的线路，请检查网络或切换 Wi-Fi / 移动网络后点右上角重新检测。',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),

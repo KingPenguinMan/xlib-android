@@ -1710,7 +1710,7 @@ class ReaderController extends ChangeNotifier {
             route,
         ...routes.where((route) => !route.usable),
       ];
-      if (usable.isEmpty) say('暂未发现可用线路。可点右上角检查代理设置或重新检测');
+      if (usable.isEmpty) say('暂未发现可用线路，请检查网络后重新检测');
       await persist();
     } catch (_) {
       say('线路检测未完成，请重新检测');

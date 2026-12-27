@@ -1,12 +1,18 @@
 import 'package:html/parser.dart' as html;
 
 const knownHosts = <String>[
+  'zlib.bz',
+  'z-library.im',
+  'z-library.website',
+  'z-library.qa',
+  'libb.la',
+  'z-library.la',
+  'library-access.sk',
   'z-lib.by',
   'z-library.sk',
   'z-lib.gd',
   'z-lib.gl',
   'z-library.ec',
-  'zlib.bz',
   'article.sk',
   'articles.sk',
   '1lib.sk',

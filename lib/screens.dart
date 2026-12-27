@@ -3658,6 +3658,11 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
         );
         return;
       }
+      final fallbackBookUrl = (c.activeOrigin.isNotEmpty && book.hash.isNotEmpty)
+          ? (book.id.isNotEmpty
+                ? '${c.activeOrigin}/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}'
+                : '${c.activeOrigin}/book/${Uri.encodeComponent(book.hash)}')
+          : null;
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
@@ -3666,6 +3671,9 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
             title: '在线试读 · ${book.title}',
             session: c.session,
             extraCookieOrigin: c.activeOrigin,
+            extraCookies: c.api.transport.cookies(c.activeOrigin),
+            referer: c.activeOrigin.isNotEmpty ? '${c.activeOrigin}/' : null,
+            fallbackBookPageUrl: fallbackBookUrl,
             allowZoom: true,
           ),
         ),

@@ -999,6 +999,7 @@ class LibraryApi {
   /// 提取 Z-Library 官方「在线阅读器」地址（`reader.<线路>/read/...` 或 EAPI `readOnlineUrl`）。
   ///
   /// 走官方在线试读通道，不经过 `/dl/` 下载通道，因此**不消耗每日下载额度**。
+  /// 优先从网页详情页提取带 `file_access_token` 的完整阅读器链接，避免无 token 链接被阅读器拒绝。
   Future<String?> readUrl(String origin, Session session, Book book) async {
     final base = Uri.parse(origin);
     String? normalizeReaderUrl(String raw) {
@@ -1018,41 +1019,27 @@ class LibraryApi {
     }
 
     String? extractFromHtml(String body) {
+      String? bareCandidate;
       for (final pattern in [
         RegExp(r'href="(https?://reader\.[^"]+/read/[^"]+)"'),
-        RegExp(r'href="(/read/[^"]+)"'),
+        RegExp(r'href="([^"]+/read/[^"]+)"'),
         RegExp(r'"readOnlineUrl"\s*:\s*"([^"]+)"'),
         RegExp(r'"onlineReaderUrl"\s*:\s*"([^"]+)"'),
       ]) {
-        final match = pattern.firstMatch(body);
-        if (match != null) {
+        for (final match in pattern.allMatches(body)) {
           final url = normalizeReaderUrl(match.group(1) ?? '');
-          if (url != null) return url;
+          if (url == null) continue;
+          // 优先返回带查询参数（如 file_access_token / token）的完整授权链接。
+          if (url.contains('?')) return url;
+          bareCandidate ??= url;
         }
       }
-      return null;
+      return bareCandidate;
     }
 
-    // 1. 优先尝试 EAPI 图书详情中的 readOnlineUrl（最快、最省流量）。
-    if (book.downloadable) {
-      try {
-        final r = await transport.request(
-          origin,
-          '/eapi/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}',
-          session: session,
-          timeout: const Duration(seconds: 15),
-        );
-        final data = decode(r, requireSuccess: false);
-        final b = data['book'] is Map ? data['book'] as Map : data;
-        for (final key in ['readOnlineUrl', 'onlineReaderUrl', 'read_online_url']) {
-          final raw = textValue(b[key]);
-          final url = normalizeReaderUrl(raw);
-          if (url != null) return url;
-        }
-      } catch (_) {}
-    }
+    String? fallbackBare;
 
-    // 2. 兜底解析网页详情页中的在线阅读入口（支持 `/book/{id}/{hash}` 与 `/book/{hash}`）。
+    // 1. 优先解析网页详情页中的在线阅读入口（携带实时签发的 file_access_token）。
     final paths = <String>[
       if (book.id.isNotEmpty && book.hash.isNotEmpty)
         '/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}',
@@ -1067,10 +1054,35 @@ class LibraryApi {
           timeout: const Duration(seconds: 20),
         );
         final url = extractFromHtml(r.body);
-        if (url != null) return url;
+        if (url != null) {
+          if (url.contains('?')) return url;
+          fallbackBare ??= url;
+        }
       } catch (_) {}
     }
-    return null;
+
+    // 2. 兜底读取 EAPI 图书详情中的 readOnlineUrl。
+    if (book.downloadable) {
+      try {
+        final r = await transport.request(
+          origin,
+          '/eapi/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}',
+          session: session,
+          timeout: const Duration(seconds: 15),
+        );
+        final data = decode(r, requireSuccess: false);
+        final b = data['book'] is Map ? data['book'] as Map : data;
+        for (final key in ['readOnlineUrl', 'onlineReaderUrl', 'read_online_url']) {
+          final raw = textValue(b[key]);
+          final url = normalizeReaderUrl(raw);
+          if (url != null) {
+            if (url.contains('?')) return url;
+            fallbackBare ??= url;
+          }
+        }
+      } catch (_) {}
+    }
+    return fallbackBare;
   }
 
   Future<String> fileUrl(String origin, Session session, Book book) async {

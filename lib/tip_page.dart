@@ -28,6 +28,12 @@ class TipPage extends StatelessWidget {
           title: 'Z-Library 官方捐款',
           session: c?.session,
           extraCookieOrigin: c?.activeOrigin,
+          extraCookies: (c != null && c.activeOrigin.isNotEmpty)
+              ? c.api.transport.cookies(c.activeOrigin)
+              : const {},
+          referer: (c != null && c.activeOrigin.isNotEmpty)
+              ? '${c.activeOrigin}/'
+              : null,
           allowZoom: true,
         ),
       ),

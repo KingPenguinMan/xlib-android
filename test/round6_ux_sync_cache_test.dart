@@ -206,19 +206,22 @@ void main() {
       transport: _SyncTransport({
         '/eapi/book/42/abc123': NetResponse(
           200,
-          jsonEncode({'success': 1, 'book': {}}),
+          jsonEncode({
+            'success': 1,
+            'book': {'readOnlineUrl': 'https://reader.zlib.bz/read/bare-no-token'},
+          }),
           Uri.parse('https://zlib.bz/eapi/book/42/abc123'),
         ),
         '/book/42/abc123': NetResponse(
           200,
-          '<a href="https://reader.zlib.bz/read/htmltok&amp;lang=zh">Read Online</a>',
+          '<a href="https://reader.zlib.bz/read/htmltok?file_access_token=xyz&amp;lang=zh">Read Online</a>',
           Uri.parse('https://zlib.bz/book/42/abc123'),
         ),
       }),
     );
     expect(
       await htmlApi.readUrl('https://zlib.bz', session, book),
-      'https://reader.zlib.bz/read/htmltok&lang=zh',
+      'https://reader.zlib.bz/read/htmltok?file_access_token=xyz&lang=zh',
     );
   });
 

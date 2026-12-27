@@ -132,11 +132,16 @@ class BookCover extends StatelessWidget {
     final isbn = book.isbn.replaceAll(RegExp(r'[^0-9Xx]'), '');
     final fallbackCover = isbn.isEmpty
         ? ''
-        : 'https://covers.openlibrary.org/isbn/$isbn-M.jpg';
+        : 'https://covers.openlibrary.org/isbn/$isbn-M.jpg?default=false';
+    final hasRealCover = !isPlaceholderCoverUrl(book.cover);
+    final decodeWidth = (width * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(120, 600);
     Widget remoteCover(String url, {bool allowFallback = true}) =>
         Image.network(
           url,
           fit: BoxFit.cover,
+          cacheWidth: decodeWidth,
           headers: const {'User-Agent': 'Mozilla/5.0 z-lib-android'},
           errorBuilder: (_, e, s) =>
               allowFallback && fallbackCover.isNotEmpty && url != fallbackCover
@@ -160,7 +165,7 @@ class BookCover extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: book.cover.isNotEmpty
+        child: hasRealCover
             ? remoteCover(book.cover)
             : fallbackCover.isNotEmpty
             ? remoteCover(fallbackCover, allowFallback: false)

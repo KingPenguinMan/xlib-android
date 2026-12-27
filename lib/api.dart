@@ -422,6 +422,7 @@ class LibraryApi {
     final base = Uri.parse(origin);
     final books = page.books.map((book) {
       if (book.cover.isEmpty) return book;
+      if (isPlaceholderCoverUrl(book.cover)) return book.withCover('');
       try {
         var uri = base.resolve(book.cover);
         if (uri.scheme == 'http') uri = uri.replace(scheme: 'https');

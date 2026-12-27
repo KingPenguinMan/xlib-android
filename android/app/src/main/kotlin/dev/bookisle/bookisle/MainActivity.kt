@@ -1,7 +1,12 @@
 package dev.bookisle.bookisle
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.*
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
@@ -21,13 +26,17 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.security.KeyStore
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -36,9 +45,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private val records = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+        private val records = ConcurrentHashMap<String, JSONObject>()
+        private val activeWorkers = ConcurrentHashMap.newKeySet<String>()
+        private val activeDownloadSpecs = ConcurrentHashMap<String, PendingDownload>()
         private var restored = false
         private const val CHANNEL = "dev.bookisle/native"
+        private const val DOWNLOAD_NOTIF_CHANNEL = "bookisle_downloads"
         private const val PICK_DIRECTORY = 1441
         private const val REQUEST_STORAGE_PERMISSION = 1442
         private const val PICK_BOOK_FILE = 1443
@@ -51,6 +63,11 @@ class MainActivity : FlutterActivity() {
         val url: String,
         val fileName: String,
         val headers: Map<*, *>?
+    )
+    private data class ContentRangeInfo(
+        val start: Long?,
+        val end: Long?,
+        val total: Long?
     )
     private val executor = Executors.newCachedThreadPool()
     private lateinit var prefs: android.content.SharedPreferences
@@ -134,7 +151,7 @@ class MainActivity : FlutterActivity() {
                 "download" -> startDownload(call.arguments as Map<*, *>, result)
                 "cancelDownload" -> { cancelDownload(call.arguments as? String ?: ""); result.success(null) }
                 "pauseDownload" -> { setDownloadState(call.arguments as? String ?: "", "paused"); result.success(null) }
-                "resumeDownload" -> { setDownloadState(call.arguments as? String ?: "", "running"); result.success(null) }
+                "resumeDownload" -> { resumeDownload(call.arguments as? String ?: ""); result.success(null) }
                 "readerCache" -> {
                     val dir = File(cacheDir,"read-preview")
                     dir.mkdirs()
@@ -232,16 +249,126 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun partDir(): File = File(cacheDir, "download_parts").apply { mkdirs() }
+    private fun partFileFor(id: String): File {
+        val safe = id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return File(partDir(), "$safe.part")
+    }
+    private fun deletePartFile(id: String) {
+        runCatching { partFileFor(id).delete() }
+    }
+    private fun formatBytesBrief(bytes: Long): String = when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+        else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+    private fun parseContentRange(header: String?): ContentRangeInfo? {
+        if (header.isNullOrBlank()) return null
+        val match = Regex("""bytes\s+(?:(\d+)-(\d+)|\*)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+            .find(header.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull()
+        val end = match.groupValues[2].toLongOrNull()
+        val total = match.groupValues[3].toLongOrNull()
+        return ContentRangeInfo(start, end, total)
+    }
+    private fun canPostNotifications(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun ensureDownloadNotificationChannel(nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            nm.getNotificationChannel(DOWNLOAD_NOTIF_CHANNEL) == null
+        ) {
+            val channel = NotificationChannel(
+                DOWNLOAD_NOTIF_CHANNEL,
+                "图书下载进度",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "显示电子书断点下载进度与完成通知"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+    private fun notifIdFor(id: String): Int = (id.hashCode() and 0x7fffffff).coerceAtLeast(1000)
+    private fun notifyDownload(
+        id: String,
+        title: String,
+        text: String,
+        received: Long = 0L,
+        total: Long = 0L,
+        ongoing: Boolean = false,
+        done: Boolean = false,
+        failed: Boolean = false,
+    ) {
+        if (!canPostNotifications()) return
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            ensureDownloadNotificationChannel(nm)
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val contentIntent = launchIntent?.let { PendingIntent.getActivity(this, notifIdFor(id), it, piFlags) }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, DOWNLOAD_NOTIF_CHANNEL)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val icon = when {
+                done -> android.R.drawable.stat_sys_download_done
+                failed -> android.R.drawable.stat_notify_error
+                else -> android.R.drawable.stat_sys_download
+            }
+            builder.setSmallIcon(icon)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setOngoing(ongoing)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(!ongoing)
+            if (contentIntent != null) builder.setContentIntent(contentIntent)
+            if (ongoing) {
+                if (total > 0L) {
+                    val pct = ((received * 100L) / total).toInt().coerceIn(0, 100)
+                    builder.setProgress(100, pct, false)
+                } else {
+                    builder.setProgress(0, 0, true)
+                }
+            } else {
+                builder.setProgress(0, 0, false)
+            }
+            nm.notify(notifIdFor(id), builder.build())
+        } catch (_: Exception) {
+        }
+    }
+    private fun cancelDownloadNotification(id: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(notifIdFor(id))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun loadRecords() = synchronized(records) {
         if (restored) return
         val saved = runCatching { JSONArray(prefs.getString("downloads", "[]")) }.getOrElse { JSONArray() }
         for (i in 0 until saved.length()) {
             val record = saved.optJSONObject(i) ?: continue
-            if (record.optString("status") in listOf("queued","running","paused")) {
-                record.put("status","failed")
-                record.put("error","上次下载被中断，点击重试可重新获取文件")
+            val id = record.optString("id")
+            if (record.optString("status") in listOf("queued", "running", "paused")) {
+                val partialBytes = partFileFor(id).takeIf { it.isFile }?.length() ?: 0L
+                record.put("status", "failed")
+                record.put("received", partialBytes)
+                record.put(
+                    "error",
+                    if (partialBytes > 0L)
+                        "上次下载中断（已保留 ${formatBytesBrief(partialBytes)}），点重试可断点续传"
+                    else
+                        "上次下载被中断，点击重试可重新获取文件",
+                )
             }
-            records[record.optString("id")] = record
+            records[id] = record
         }
         // Previous versions appended a failed row on every retry. Keep only
         // the newest failure per book, and preserve all completed files.
@@ -250,7 +377,16 @@ class MainActivity : FlutterActivity() {
         for ((bookId, rows) in failures) {
             if (bookId.isBlank()) continue
             rows.sortedByDescending { it.optLong("created") }.drop(1)
-                .forEach { records.remove(it.getString("id")) }
+                .forEach { stale ->
+                    val staleId = stale.getString("id")
+                    records.remove(staleId)
+                    deletePartFile(staleId)
+                }
+        }
+        // Clean up any orphaned .part files not referenced by any active/failed record.
+        val validPartNames = records.keys.map { partFileFor(it).name }.toSet()
+        partDir().listFiles()?.forEach { file ->
+            if (file.name !in validPartNames) runCatching { file.delete() }
         }
         restored = true
         saveRecordsLocked()
@@ -286,6 +422,20 @@ class MainActivity : FlutterActivity() {
     private fun chooseDirectory(result: MethodChannel.Result) { pendingDirectory = result; startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) }, PICK_DIRECTORY) }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) { super.onActivityResult(requestCode, resultCode, data); if (requestCode == PICK_BOOK_FILE) { handleBookFile(resultCode, data); return }; if (requestCode == PICK_FONT_FILE) { handleFontFile(resultCode, data); return }; if (requestCode != PICK_DIRECTORY) return; val callback = pendingDirectory; pendingDirectory = null; if (resultCode != Activity.RESULT_OK || data?.data == null) { callback?.success(null); return }; val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) } catch (_: Exception) {}; val label = queryTreeName(uri) ?: "自定义下载目录"; prefs.edit().putString("directory", uri.toString()).putString("directoryLabel", label).apply(); callback?.success(mapOf("uri" to uri.toString(), "label" to label)) }
     private fun queryTreeName(uri: Uri): String? = try { contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } } catch (_: Exception) { null }
+    private fun launchDownloadWorker(task: PendingDownload) {
+        activeDownloadSpecs[task.id] = task
+        if (!activeWorkers.add(task.id)) return
+        executor.execute {
+            try {
+                performDownload(task.id, task.url, task.fileName, task.headers)
+            } finally {
+                activeWorkers.remove(task.id)
+                if (recordStatus(task.id) in setOf(null, "complete", "cancelled", "failed")) {
+                    activeDownloadSpecs.remove(task.id)
+                }
+            }
+        }
+    }
     private fun startDownload(args: Map<*, *>, result: MethodChannel.Result) {
         val bookJson = JSONObject(args["book"] as? String ?: "{}")
         val bookId = bookJson.optString("id")
@@ -301,10 +451,17 @@ class MainActivity : FlutterActivity() {
             } else {
                 val retry = matching.firstOrNull { it.optString("status") == "failed" }
                 val nextId = retry?.getString("id") ?: UUID.randomUUID().toString()
+                val existingBytes = partFileFor(nextId).takeIf { it.isFile }?.length() ?: 0L
+                val prevTotal = if (existingBytes > 0L) retry?.optLong("total", 0L) ?: 0L else 0L
+                val prevEtag = if (existingBytes > 0L) retry?.optString("etag", "") ?: "" else ""
+                val prevLastMod = if (existingBytes > 0L) retry?.optString("lastModified", "") ?: "" else ""
                 val obj = JSONObject().apply {
                     put("id", nextId); put("title", title); put("status", "queued"); put("uri", "")
-                    put("error", ""); put("fileName", fileName); put("received", 0); put("total", 0)
-                    put("origin", args["origin"]); put("created", System.currentTimeMillis()); put("book", bookJson); put("path", "")
+                    put("error", ""); put("fileName", fileName)
+                    put("received", existingBytes); put("total", prevTotal)
+                    put("etag", prevEtag); put("lastModified", prevLastMod)
+                    put("origin", args["origin"]); put("created", System.currentTimeMillis())
+                    put("book", bookJson); put("path", "")
                 }
                 records[nextId] = obj
                 saveRecordsLocked()
@@ -318,14 +475,14 @@ class MainActivity : FlutterActivity() {
         result.success(null)
         val pending = PendingDownload(id, url, fileName, args["headers"] as? Map<*, *>)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             pendingStorageDownloads.add(pending)
             if (!storagePermissionRequestInFlight) {
                 storagePermissionRequestInFlight = true
                 requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE_PERMISSION)
             }
         } else {
-            executor.execute { performDownload(id, url, fileName, pending.headers) }
+            launchDownloadWorker(pending)
         }
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -334,8 +491,8 @@ class MainActivity : FlutterActivity() {
         storagePermissionRequestInFlight = false
         val queued = pendingStorageDownloads.toList()
         pendingStorageDownloads.clear()
-        if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            queued.forEach { task -> executor.execute { performDownload(task.id, task.url, task.fileName, task.headers) } }
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            queued.forEach { task -> launchDownloadWorker(task) }
         } else {
             synchronized(records) {
                 queued.forEach { task ->
@@ -345,44 +502,35 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
-    private fun cancelDownload(id: String) = synchronized(records) { records.remove(id); saveRecordsLocked() }
+    private fun cancelDownload(id: String) {
+        synchronized(records) {
+            records.remove(id)
+            saveRecordsLocked()
+        }
+        activeDownloadSpecs.remove(id)
+        deletePartFile(id)
+        cancelDownloadNotification(id)
+    }
     private fun setDownloadState(id: String, state: String) {
         updateRecord(id) { put("status", state) }
     }
-    private fun performDownload(id: String, urlString: String, fileName: String, rawHeaders: Map<*, *>?, attempt: Int = 0) {
-        if (recordStatus(id) == null) return
+    private fun resumeDownload(id: String) {
+        if (!updateRecord(id) { put("status", "running"); put("error", "") }) return
+        val spec = activeDownloadSpecs[id]
+        if (spec != null && !activeWorkers.contains(id)) {
+            launchDownloadWorker(spec)
+        }
+    }
+
+    private fun finalizePartFile(id: String, partFile: File, fileName: String, totalBytes: Long) {
         var createdUri: Uri? = null
-        var connection: HttpURLConnection? = null
+        val title = recordString(id, "title").ifEmpty { fileName }
         try {
-            while (recordStatus(id) == "paused") Thread.sleep(250)
-            if (!updateRecord(id) { put("status", "running"); put("error", ""); put("received", 0) }) return
-            val origin = Uri.parse(recordString(id, "origin"))
-            var targetUrl = Uri.parse(urlString)
-            var redirectCount = 0
-            while (true) {
-                require(targetUrl.scheme == "https" && !targetUrl.host.isNullOrBlank() && targetUrl.userInfo == null) { "下载地址无效" }
-                val next = openHttpConnection(URL(targetUrl.toString()))
-                connection = next
-                next.connectTimeout = 15000; next.readTimeout = 120000; next.instanceFollowRedirects = false
-                next.useCaches = false
-                next.setRequestProperty("Accept-Encoding","identity")
-                rawHeaders?.forEach { (k,v) ->
-                    if (v != null && k != null && (targetUrl.authority == origin.authority || k.toString().equals("User-Agent", true)))
-                        next.setRequestProperty(k.toString(),v.toString())
-                }
-                if (next.responseCode !in listOf(301,302,303,307,308)) break
-                require(++redirectCount <= 5) { "下载地址跳转过多" }
-                targetUrl = Uri.parse(URL(next.url, requireNotNull(next.getHeaderField("Location"))).toString())
-                next.disconnect()
-            }
-            val conn = requireNotNull(connection)
-            if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP ${conn.responseCode}：下载链接不可用，请重新获取链接或切换线路")
-            val total = conn.contentLengthLong
-            updateRecord(id) { put("total", if (total > 0) total else 0) }
-            val tree = directoryUri(); var outputUri: Uri? = null; var local: File? = null
+            val tree = directoryUri()
+            var outputUri: Uri? = null
+            var local: File? = null
             if (tree != null) {
-                // 建文件前先删同名（含上次失败留下的 0 字节 / 半截文件），
-                // 否则 SAF 会自动改名成「xxx (1).epub」「xxx (2).epub」越堆越多。
+                // 建文件前先删同名，避免 SAF 自动改名成「xxx (1).epub」。
                 try {
                     val treeDocId = DocumentsContract.getTreeDocumentId(tree)
                     val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDocId)
@@ -419,7 +567,9 @@ class MainActivity : FlutterActivity() {
                     null
                 }
             }
-            if (tree != null && outputUri == null) throw IllegalStateException("无法写入已选目录，请在侧边栏重新选择下载目录")
+            if (tree != null && outputUri == null) {
+                throw IllegalStateException("无法写入已选目录，请在侧边栏重新选择下载目录")
+            }
             if (outputUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -450,70 +600,354 @@ class MainActivity : FlutterActivity() {
                 createdUri = outputUri
             }
             if (createdUri == null) createdUri = outputUri
-            val out = if (local != null) FileOutputStream(local) else contentResolver.openOutputStream(outputUri!!) ?: throw IllegalStateException("无法打开下载目录")
-            conn.inputStream.use { input -> out.use { output ->
-                val buffer = ByteArray(256 * 1024); var received = 0L
-                var lastSaved = System.currentTimeMillis()
-                while (true) {
-                    val status = recordStatus(id)
-                    if (status == null || status == "cancelled") throw InterruptedException("cancelled")
-                    while (recordStatus(id) == "paused") {
-                        Thread.sleep(250)
+            val out = if (local != null) FileOutputStream(local)
+            else contentResolver.openOutputStream(outputUri!!) ?: throw IllegalStateException("无法打开下载目录")
+            FileInputStream(partFile).use { input ->
+                out.use { output ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
                     }
-                    if (recordStatus(id) == null) throw InterruptedException("cancelled")
-                    val count = input.read(buffer); if (count < 0) break
-                    output.write(buffer, 0, count); received += count
-                    val now = System.currentTimeMillis()
-                    if (received - recordLong(id, "received") >= 1024 * 1024 || now - lastSaved >= 1000) {
-                        updateRecord(id) { put("received", received) }; lastSaved = now
-                    }
+                    output.flush()
                 }
-                if (received == 0L) throw java.io.EOFException("下载文件为空")
-                if (total > 0 && received != total) throw java.io.EOFException("下载中断，文件不完整")
-                updateRecord(id, save = false) { put("received", received) }
-            } }
+            }
             val finalUri = outputUri ?: throw IllegalStateException("下载文件位置不可用")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && finalUri.authority == MediaStore.AUTHORITY) {
                 contentResolver.update(finalUri, ContentValues().apply {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }, null, null)
             }
+            val stagedSize = partFile.length()
+            deletePartFile(id)
+            val finalSize = if (totalBytes > 0L) totalBytes else stagedSize
             updateRecord(id) {
-                put("received", if (total > 0) total else optLong("received"))
+                put("received", finalSize)
+                put("total", if (totalBytes > 0L) totalBytes else finalSize)
                 put("status", "complete")
+                put("error", "")
                 put("uri", finalUri.toString())
             }
-        } catch (e: InterruptedException) {
+            notifyDownload(
+                id,
+                title,
+                "下载完成（${formatBytesBrief(finalSize)}）",
+                finalSize,
+                finalSize,
+                ongoing = false,
+                done = true,
+            )
+        } catch (e: Exception) {
             deleteCreatedUri(createdUri)
             recordString(id, "path").takeIf { it.isNotEmpty() }?.let { runCatching { File(it).delete() } }
-            updateRecord(id) { put("status", "cancelled"); put("error", "已取消") }
+            throw e
         }
-        catch (e: Exception) {
-            deleteCreatedUri(createdUri)
-            recordString(id, "path").takeIf { it.isNotEmpty() }?.let { runCatching { File(it).delete() } }
-            connection?.disconnect()
-            if (recordStatus(id) == null) return
-            if ((e is java.net.SocketException || e is java.net.SocketTimeoutException ||
-                    e is java.net.UnknownHostException || e is java.io.EOFException) && attempt < 3) {
-                updateRecord(id) {
-                    put("error", "网络中断，${5 * (attempt + 1)} 秒后自动重新下载（${attempt + 1}/3）")
-                    put("received", 0)
+    }
+
+    private fun performDownload(id: String, urlString: String, fileName: String, rawHeaders: Map<*, *>?) {
+        val partFile = partFileFor(id)
+        val maxRetries = 5
+        val retryDelays = listOf(3, 6, 10, 15, 20)
+        var attempt = 0
+        var rangeFallbackTried = false
+
+        while (true) {
+            val initialStatus = recordStatus(id)
+            if (initialStatus == null || initialStatus == "cancelled") {
+                deletePartFile(id)
+                cancelDownloadNotification(id)
+                return
+            }
+            val title = recordString(id, "title").ifEmpty { fileName }
+            if (initialStatus == "paused") {
+                val cached = if (partFile.isFile) partFile.length() else 0L
+                val savedTotal = recordLong(id, "total")
+                notifyDownload(
+                    id,
+                    title,
+                    "已暂停 · 已下载 ${formatBytesBrief(cached)}",
+                    cached,
+                    savedTotal,
+                    ongoing = false,
+                )
+                while (recordStatus(id) == "paused") {
+                    try {
+                        Thread.sleep(250)
+                    } catch (_: InterruptedException) {
+                        return
+                    }
                 }
-                var remaining = 5 * (attempt + 1) * 4
-                while (remaining > 0) {
-                    val status = recordStatus(id) ?: return
-                    Thread.sleep(250)
-                    if (status != "paused") remaining--
-                }
-                performDownload(id, urlString, fileName, rawHeaders, attempt + 1)
-            } else {
-                updateRecord(id) {
-                    put("status", "failed")
-                    put("error", "${e.message ?: "下载失败"}；可点重试重新获取链接，或在侧边栏检测线路")
+                continue
+            }
+
+            val existingBefore = if (partFile.isFile) partFile.length() else 0L
+            val savedTotalBefore = recordLong(id, "total")
+            if (savedTotalBefore > 0L && existingBefore == savedTotalBefore) {
+                try {
+                    finalizePartFile(id, partFile, fileName, savedTotalBefore)
+                    return
+                } catch (e: Exception) {
+                    updateRecord(id) {
+                        put("status", "failed")
+                        put("error", e.message ?: "保存文件失败，请检查存储目录后重试")
+                    }
+                    notifyDownload(id, title, "保存文件失败", ongoing = false, failed = true)
+                    return
                 }
             }
-        } finally {
-            connection?.disconnect()
+
+            if (!updateRecord(id) {
+                    put("status", "running")
+                    put("error", "")
+                    put("received", existingBefore)
+                }
+            ) return
+
+            var connection: HttpURLConnection? = null
+            var pausedByUser = false
+            try {
+                val origin = Uri.parse(recordString(id, "origin"))
+                val savedEtag = recordString(id, "etag")
+                val savedLastMod = recordString(id, "lastModified")
+                var targetUrl = Uri.parse(urlString)
+                var redirectCount = 0
+                while (true) {
+                    require(targetUrl.scheme == "https" && !targetUrl.host.isNullOrBlank() && targetUrl.userInfo == null) { "下载地址无效" }
+                    val next = openHttpConnection(URL(targetUrl.toString()))
+                    connection = next
+                    next.connectTimeout = 15000
+                    next.readTimeout = 45000
+                    next.instanceFollowRedirects = false
+                    next.useCaches = false
+                    next.setRequestProperty("Accept-Encoding", "identity")
+                    if (existingBefore > 0L && !rangeFallbackTried) {
+                        next.setRequestProperty("Range", "bytes=$existingBefore-")
+                        val validator = savedEtag.ifEmpty { savedLastMod }
+                        if (validator.isNotEmpty()) {
+                            next.setRequestProperty("If-Range", validator)
+                        }
+                    }
+                    rawHeaders?.forEach { (k, v) ->
+                        if (v != null && k != null &&
+                            (targetUrl.authority == origin.authority || k.toString().equals("User-Agent", true))
+                        ) {
+                            next.setRequestProperty(k.toString(), v.toString())
+                        }
+                    }
+                    val code = next.responseCode
+                    if (code !in listOf(301, 302, 303, 307, 308)) break
+                    require(++redirectCount <= 5) { "下载地址跳转过多" }
+                    val location = requireNotNull(next.getHeaderField("Location")) { "重定向地址缺失" }
+                    targetUrl = Uri.parse(URL(next.url, location).toString())
+                    next.disconnect()
+                }
+
+                val conn = requireNotNull(connection)
+                val code = conn.responseCode
+
+                if (code == 416) {
+                    val range = parseContentRange(conn.getHeaderField("Content-Range"))
+                    conn.disconnect()
+                    if (range?.total != null && range.total > 0L && existingBefore == range.total) {
+                        finalizePartFile(id, partFile, fileName, range.total)
+                        return
+                    }
+                    deletePartFile(id)
+                    rangeFallbackTried = true
+                    updateRecord(id) {
+                        put("received", 0L)
+                        put("etag", "")
+                        put("lastModified", "")
+                    }
+                    continue
+                }
+
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code：下载链接不可用，请重新获取链接或切换线路")
+                }
+
+                val etag = conn.getHeaderField("ETag")?.trim() ?: ""
+                val lastMod = conn.getHeaderField("Last-Modified")?.trim() ?: ""
+                val contentLength = conn.contentLengthLong
+                var appendMode = false
+                var startOffset = 0L
+                var total = 0L
+
+                if (code == 206 && existingBefore > 0L) {
+                    val range = parseContentRange(conn.getHeaderField("Content-Range"))
+                    if (range?.start == existingBefore) {
+                        appendMode = true
+                        startOffset = existingBefore
+                        total = range.total
+                            ?: if (contentLength > 0L) existingBefore + contentLength else savedTotalBefore
+                    } else if (range?.start == 0L) {
+                        appendMode = false
+                        startOffset = 0L
+                        total = range.total ?: if (contentLength > 0L) contentLength else 0L
+                    } else {
+                        // Unexpected range start; restart cleanly from 0 on next loop.
+                        conn.disconnect()
+                        deletePartFile(id)
+                        rangeFallbackTried = true
+                        continue
+                    }
+                } else {
+                    // Server returned 200 OK (does not support Range or file changed).
+                    appendMode = false
+                    startOffset = 0L
+                    total = if (contentLength > 0L) contentLength else 0L
+                }
+
+                updateRecord(id) {
+                    put("received", startOffset)
+                    if (total > 0L) put("total", total)
+                    if (etag.isNotEmpty()) put("etag", etag)
+                    if (lastMod.isNotEmpty()) put("lastModified", lastMod)
+                }
+
+                var received = startOffset
+                var lastSaved = System.currentTimeMillis()
+                var lastNotif = 0L
+                notifyDownload(
+                    id,
+                    title,
+                    if (appendMode) "正在断点续传（已下 ${formatBytesBrief(received)}）" else "正在下载…",
+                    received,
+                    total,
+                    ongoing = true,
+                )
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile, appendMode).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val st = recordStatus(id)
+                            if (st == null || st == "cancelled") {
+                                throw InterruptedException("cancelled")
+                            }
+                            if (st == "paused") {
+                                output.flush()
+                                pausedByUser = true
+                                break
+                            }
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            received += count
+                            val now = System.currentTimeMillis()
+                            if (received - recordLong(id, "received") >= 256 * 1024 || now - lastSaved >= 800) {
+                                updateRecord(id) { put("received", received) }
+                                lastSaved = now
+                            }
+                            if (now - lastNotif >= 1000) {
+                                val label = if (total > 0L) {
+                                    val pct = ((received * 100L) / total).toInt().coerceIn(0, 100)
+                                    "正在下载 $pct%（${formatBytesBrief(received)} / ${formatBytesBrief(total)}）"
+                                } else {
+                                    "正在下载 ${formatBytesBrief(received)}"
+                                }
+                                notifyDownload(id, title, label, received, total, ongoing = true)
+                                lastNotif = now
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (pausedByUser) {
+                    updateRecord(id) { put("received", received) }
+                    connection?.disconnect()
+                    connection = null
+                    continue
+                }
+
+                if (received == 0L) throw java.io.EOFException("下载文件为空")
+                if (total > 0L && received < total) {
+                    throw java.io.EOFException("下载中断，已缓存 ${formatBytesBrief(received)}")
+                }
+                if (total > 0L && received > total) {
+                    deletePartFile(id)
+                    throw java.io.EOFException("文件大小异常，请重新下载")
+                }
+
+                finalizePartFile(id, partFile, fileName, if (total > 0L) total else received)
+                return
+            } catch (e: InterruptedException) {
+                deletePartFile(id)
+                cancelDownloadNotification(id)
+                updateRecord(id) { put("status", "cancelled"); put("error", "已取消") }
+                return
+            } catch (e: Exception) {
+                connection?.disconnect()
+                connection = null
+                val st = recordStatus(id)
+                if (st == null || st == "cancelled") {
+                    deletePartFile(id)
+                    cancelDownloadNotification(id)
+                    return
+                }
+                val currentCached = if (partFile.isFile) partFile.length() else 0L
+                val madeProgress = currentCached - existingBefore >= 64 * 1024
+                if (madeProgress) {
+                    // Reset retry counter whenever meaningful bytes were received before disconnect.
+                    attempt = 0
+                }
+                val isRetryable = e is java.net.SocketException ||
+                    e is java.net.SocketTimeoutException ||
+                    e is java.net.UnknownHostException ||
+                    e is java.io.EOFException ||
+                    e is javax.net.ssl.SSLException ||
+                    e is java.io.InterruptedIOException ||
+                    e is IOException
+                if (isRetryable && attempt < maxRetries) {
+                    attempt++
+                    val waitSec = retryDelays[(attempt - 1).coerceAtMost(retryDelays.lastIndex)]
+                    val cachedHint = if (currentCached > 0L) "，已保留 ${formatBytesBrief(currentCached)}" else ""
+                    val msg = "网络中断，${waitSec} 秒后断点续传（$attempt/$maxRetries$cachedHint）"
+                    updateRecord(id) {
+                        put("error", msg)
+                        put("received", currentCached)
+                    }
+                    notifyDownload(id, title, msg, currentCached, recordLong(id, "total"), ongoing = true)
+                    var remainingTicks = waitSec * 4
+                    while (remainingTicks > 0) {
+                        val cur = recordStatus(id)
+                        if (cur == null || cur == "cancelled") {
+                            deletePartFile(id)
+                            cancelDownloadNotification(id)
+                            return
+                        }
+                        try {
+                            Thread.sleep(250)
+                        } catch (_: InterruptedException) {
+                            return
+                        }
+                        if (cur != "paused") remainingTicks--
+                    }
+                    continue
+                } else {
+                    val savedHint = if (currentCached > 0L) "（已保留 ${formatBytesBrief(currentCached)}，点重试可断点续传）" else "；可点重试重新获取链接，或在侧边栏检测线路"
+                    val errText = "${e.message ?: "下载失败"}$savedHint"
+                    updateRecord(id) {
+                        put("status", "failed")
+                        put("received", currentCached)
+                        put("error", errText)
+                    }
+                    notifyDownload(
+                        id,
+                        title,
+                        if (currentCached > 0L) "下载中断，已保留 ${formatBytesBrief(currentCached)}" else "下载失败",
+                        currentCached,
+                        recordLong(id, "total"),
+                        ongoing = false,
+                        failed = true,
+                    )
+                    return
+                }
+            } finally {
+                connection?.disconnect()
+            }
         }
     }
     private fun mime(file: String): String {
@@ -526,6 +960,9 @@ class MainActivity : FlutterActivity() {
             saveRecordsLocked()
             Pair(record?.optString("path") ?: "", record?.optString("uri") ?: "")
         }
+        activeDownloadSpecs.remove(id)
+        deletePartFile(id)
+        cancelDownloadNotification(id)
         if (deleteFile) {
             try {
                 if (path.isNotEmpty()) File(path).delete()

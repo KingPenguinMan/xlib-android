@@ -190,7 +190,7 @@ class _Cover extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     const w = 58.0, h = 84.0;
-    if (book.cover.isEmpty) {
+    if (isPlaceholderCoverUrl(book.cover)) {
       return Container(
         width: w,
         height: h,

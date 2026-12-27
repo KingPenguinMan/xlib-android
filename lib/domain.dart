@@ -79,6 +79,24 @@ String safeFileName(String title, String extension) {
   return '$name.${ext.isEmpty ? 'bin' : ext}';
 }
 
+/// 识别 Z-Library 返回的默认「无封面」占位图 URL（如 `/img/cover-not-exists.png`），
+/// 避免把灰底英文占位图当成真封面显示，从而触发 ISBN 兜底或内置书名封面卡片。
+bool isPlaceholderCoverUrl(String url) {
+  final lower = url.trim().toLowerCase();
+  if (lower.isEmpty) return true;
+  return lower.contains('cover-not-exists') ||
+      lower.contains('cover_not_exists') ||
+      lower.contains('cover-not-available') ||
+      lower.contains('cover_not_available') ||
+      lower.contains('no-cover') ||
+      lower.contains('no_cover') ||
+      lower.contains('nocover') ||
+      lower.contains('default-cover') ||
+      lower.contains('default_cover') ||
+      lower.endsWith('/img/cover.png') ||
+      lower.endsWith('/img/cover.jpg');
+}
+
 class Book {
   final String id,
       hash,

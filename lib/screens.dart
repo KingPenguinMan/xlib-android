@@ -2872,9 +2872,15 @@ class DownloadTile extends StatelessWidget {
                           ? item.fileName
                           : item.error.isNotEmpty
                           ? item.error
+                          : item.status == 'paused'
+                          ? (progress != null
+                                ? '已暂停 · ${(progress * 100).round()}%（${fileSize(item.received)} / ${fileSize(item.total)}）'
+                                : '已暂停 · 已下载 ${fileSize(item.received)}')
                           : progress == null
-                          ? '正在准备下载…'
-                          : '正在下载 ${(progress * 100).round()}%',
+                          ? (item.received > 0
+                                ? '正在下载 ${fileSize(item.received)}'
+                                : '正在准备下载…')
+                          : '正在下载 ${(progress * 100).round()}%（${fileSize(item.received)} / ${fileSize(item.total)}）',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall,
@@ -2917,7 +2923,7 @@ class DownloadTile extends StatelessWidget {
               ),
               if (item.status == 'failed' && !controller.selectingDownloads)
                 IconButton(
-                  tooltip: '重新获取链接并下载',
+                  tooltip: item.received > 0 ? '断点继续下载' : '重新获取链接并下载',
                   onPressed: () => guarded(context, () async {
                     await requestBookDownload(
                       context,

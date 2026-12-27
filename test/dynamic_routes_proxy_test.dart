@@ -94,6 +94,26 @@ void main() {
     AppHttpOverrides.forceDirect = false;
   });
 
+  group('isPlaceholderCoverUrl', () {
+    test('detects empty and Z-Library missing-cover placeholder URLs', () {
+      for (final url in [
+        '',
+        'https://z-lib.by/img/cover-not-exists.png',
+        'https://articles.sk/img/cover-not-exists.svg',
+        'https://cdn.example/cover-not-available.jpg',
+        'https://cdn.example/no-cover.png',
+      ]) {
+        expect(isPlaceholderCoverUrl(url), isTrue, reason: 'should flag $url');
+      }
+      for (final real in [
+        'https://s3proxy-alp2-covers.cdn-zlib.sk/covers299/collections/books/abc123.jpg',
+        'https://covers.openlibrary.org/isbn/9787536692930-M.jpg?default=false',
+      ]) {
+        expect(isPlaceholderCoverUrl(real), isFalse, reason: 'should keep $real');
+      }
+    });
+  });
+
   group('normalizeProxySpec', () {
     test('normalizes valid host:port and http URL inputs', () {
       expect(normalizeProxySpec('10.0.2.2:7890'), '10.0.2.2:7890');

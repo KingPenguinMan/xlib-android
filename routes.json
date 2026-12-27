@@ -1,25 +1,19 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-27T07:55:00Z",
-  "source": "seed",
+  "updatedAt": "2026-12-27T08:06:42Z",
+  "source": "github-actions",
   "hosts": [
     "zlib.bz",
-    "z-library.im",
-    "z-library.website",
-    "z-library.qa",
-    "libb.la",
-    "z-library.la",
-    "library-access.sk",
-    "z-lib.fm",
-    "z-lib.sk",
-    "1lib.sk",
-    "z-lib.gd",
-    "z-lib.gl",
     "z-lib.by",
-    "z-library.sk",
-    "z-library.ec",
-    "article.sk",
+    "z-library.website",
+    "libb.la",
+    "library-access.sk",
     "articles.sk",
-    "zliba.ru"
+    "zliba.ru",
+    "article.sk",
+    "z-library.ec",
+    "z-library.qa",
+    "z-lib.gd",
+    "z-lib.gl"
   ]
 }

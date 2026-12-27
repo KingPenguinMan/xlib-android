@@ -340,7 +340,9 @@ class ReaderController extends ChangeNotifier {
   bool myBooklistsLoading = false;
   String notice = '';
   int noticeId = 0, _searchGeneration = 0;
-  int selectedTab = 0;
+  final ValueNotifier<int> tabNotifier = ValueNotifier<int>(0);
+  int get selectedTab => tabNotifier.value;
+  set selectedTab(int value) => tabNotifier.value = value;
   /// 网络代理模式：'system'（跟随系统代理）、'custom'（手动 HTTP 代理）、'direct'（强制直连）。
   String proxyMode = 'system';
   String customProxy = '';
@@ -1042,11 +1044,13 @@ class ReaderController extends ChangeNotifier {
   }
 
   void setTab(int tab) {
-    selectedTab = tab;
-    changed();
+    if (tabNotifier.value != tab) {
+      tabNotifier.value = tab;
+    }
     // 0 首页 / 1 书单 / 2 历史 / 3 微信读书
-    if (tab == 1 && loggedIn && booklistPage == null)
+    if (tab == 1 && loggedIn && booklistPage == null) {
       unawaited(loadBooklists());
+    }
     if (tab == 2 && loggedIn && historyPage == null) unawaited(loadHistory());
   }
 
@@ -3198,6 +3202,7 @@ class ReaderController extends ChangeNotifier {
     _timer?.cancel();
     unawaited(_cleanupUpdateResources());
     api.close();
+    tabNotifier.dispose();
     super.dispose();
   }
 }

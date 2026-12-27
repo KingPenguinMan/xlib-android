@@ -207,7 +207,12 @@ class _SearchScreenState extends State<SearchScreen>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: widget.controller,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final c = widget.controller;
     return Stack(
       children: [
@@ -1077,7 +1082,12 @@ class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: widget.controller,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final c = widget.controller;
     if (!c.downloadBarHidden ||
         (c.downloads.isEmpty && c.resolvingDownloads.isEmpty)) {
@@ -1295,7 +1305,12 @@ class DownloadProgressBar extends StatelessWidget {
   final ReaderController controller;
   const DownloadProgressBar({super.key, required this.controller});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: controller,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final c = controller;
     if (c.downloadBarHidden) return const SizedBox.shrink();
     final active = c.downloads.where((d) => d.active).toList();
@@ -1716,7 +1731,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: widget.controller,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final c = widget.controller;
     if (!c.loggedIn) {
       return ListView(
@@ -3283,7 +3303,12 @@ class ProfileScreen extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: controller,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final c = controller;
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),

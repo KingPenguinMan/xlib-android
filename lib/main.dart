@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show HttpOverrides;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -545,6 +546,14 @@ ThemeData readerTheme(
         ? Colors.transparent
         : scheme.surface,
     fontFamily: fontFamily,
+    // Android 默认 ZoomPageTransitionsBuilder 会对前后整页做缩放离屏合成，
+    // 换成纯 GPU 水平滑动过渡，推入/返回更跟手且支持侧滑返回。
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      },
+    ),
     // 微信/商务风格去掉水波纹，更接近原生列表点击反馈。
     splashFactory: appearance == 'mint' || appearance == 'business'
         ? NoSplash.splashFactory
@@ -800,56 +809,155 @@ class ReaderApp extends StatefulWidget {
   State<ReaderApp> createState() => _ReaderAppState();
 }
 
+class _ThemeSnapshot {
+  final ThemeMode themeMode;
+  final String themeStyle;
+  final int accentColor;
+  final int glassTint;
+  final int glassGradient;
+  final String fontFamily;
+  final double fontScale;
+  final double fontWidth;
+  final double fontWeightScale;
+
+  const _ThemeSnapshot({
+    required this.themeMode,
+    required this.themeStyle,
+    required this.accentColor,
+    required this.glassTint,
+    required this.glassGradient,
+    required this.fontFamily,
+    required this.fontScale,
+    required this.fontWidth,
+    required this.fontWeightScale,
+  });
+
+  factory _ThemeSnapshot.from(ReaderController c) => _ThemeSnapshot(
+    themeMode: c.theme,
+    themeStyle: c.themeStyle,
+    accentColor: c.accentColor,
+    glassTint: c.glassTint,
+    glassGradient: c.glassGradient,
+    fontFamily: c.fontFamily,
+    fontScale: c.fontScale,
+    fontWidth: c.fontWidth,
+    fontWeightScale: c.fontWeightScale,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ThemeSnapshot &&
+      other.themeMode == themeMode &&
+      other.themeStyle == themeStyle &&
+      other.accentColor == accentColor &&
+      other.glassTint == glassTint &&
+      other.glassGradient == glassGradient &&
+      other.fontFamily == fontFamily &&
+      other.fontScale == fontScale &&
+      other.fontWidth == fontWidth &&
+      other.fontWeightScale == fontWeightScale;
+
+  @override
+  int get hashCode => Object.hash(
+    themeMode,
+    themeStyle,
+    accentColor,
+    glassTint,
+    glassGradient,
+    fontFamily,
+    fontScale,
+    fontWidth,
+    fontWeightScale,
+  );
+}
+
 class _ReaderAppState extends State<ReaderApp> {
+  late _ThemeSnapshot _themeKey;
+  late ThemeData _lightTheme;
+  late ThemeData _darkTheme;
+  late Widget _home;
+
   @override
   void initState() {
     super.initState();
+    _syncThemes();
+    _home = AppShell(controller: widget.controller, weread: widget.weread);
+    widget.controller.addListener(_onControllerChanged);
     if (widget.autoStart) unawaited(widget.controller.init());
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: widget.controller,
-    builder: (context, _) => MaterialApp(
+  void didUpdateWidget(covariant ReaderApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.weread != widget.weread) {
+      _home = AppShell(controller: widget.controller, weread: widget.weread);
+      _syncThemes();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _syncThemes() {
+    final c = widget.controller;
+    _themeKey = _ThemeSnapshot.from(c);
+    final family = c.fontFamily == 'system' ? null : c.fontFamily;
+    _lightTheme = readerTheme(
+      Brightness.light,
+      fontFamily: family,
+      appearance: c.themeStyle,
+      accentColor: c.accentColor,
+      glassTint: c.glassTint,
+      glassGradient: c.glassGradient,
+      fontWidth: c.fontWidth,
+      fontWeightScale: c.fontWeightScale,
+    );
+    _darkTheme = readerTheme(
+      Brightness.dark,
+      fontFamily: family,
+      appearance: c.themeStyle,
+      accentColor: c.accentColor,
+      glassTint: c.glassTint,
+      glassGradient: c.glassGradient,
+      fontWidth: c.fontWidth,
+      fontWeightScale: c.fontWeightScale,
+    );
+  }
+
+  void _onControllerChanged() {
+    final next = _ThemeSnapshot.from(widget.controller);
+    if (next == _themeKey) return;
+    setState(_syncThemes);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    return MaterialApp(
       title: 'xlib',
       debugShowCheckedModeBanner: false,
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: readerTheme(
-        Brightness.light,
-        fontFamily: widget.controller.fontFamily == 'system'
-            ? null
-            : widget.controller.fontFamily,
-        appearance: widget.controller.themeStyle,
-        accentColor: widget.controller.accentColor,
-        glassTint: widget.controller.glassTint,
-        glassGradient: widget.controller.glassGradient,
-        fontWidth: widget.controller.fontWidth,
-        fontWeightScale: widget.controller.fontWeightScale,
-      ),
-      darkTheme: readerTheme(
-        Brightness.dark,
-        fontFamily: widget.controller.fontFamily == 'system'
-            ? null
-            : widget.controller.fontFamily,
-        appearance: widget.controller.themeStyle,
-        accentColor: widget.controller.accentColor,
-        glassTint: widget.controller.glassTint,
-        glassGradient: widget.controller.glassGradient,
-        fontWidth: widget.controller.fontWidth,
-        fontWeightScale: widget.controller.fontWeightScale,
-      ),
-      themeMode: widget.controller.theme,
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
+      themeMode: _themeKey.themeMode,
       // 墨水屏下切主题也别做渐变，省一次全屏刷新。
       themeAnimationDuration: einkMode
           ? Duration.zero
           : kThemeAnimationDuration,
-      home: AppShell(controller: widget.controller, weread: widget.weread),
+      home: _home,
       builder: (context, child) {
-        final controller = widget.controller;
         final mq = MediaQuery.of(context);
-        final scale = controller.fontScale;
+        final scale = _themeKey.fontScale;
         // 全局字体大小调节：保留系统缩放比例，再乘以 App 内的倍率。
         final scaler = scale == 1.0
             ? mq.textScaler
@@ -859,13 +967,15 @@ class _ReaderAppState extends State<ReaderApp> {
           child: Stack(
             children: [
               Positioned.fill(
-                child: _ThemeBackdrop(
-                  style: controller.themeStyle,
-                  glassTint: controller.glassTint,
-                  glassGradient: controller.glassGradient,
+                child: RepaintBoundary(
+                  child: _ThemeBackdrop(
+                    style: _themeKey.themeStyle,
+                    glassTint: _themeKey.glassTint,
+                    glassGradient: _themeKey.glassGradient,
+                  ),
                 ),
               ),
-              if (child != null) child,
+              ?child,
               Positioned(
                 left: 12,
                 right: 12,
@@ -876,8 +986,8 @@ class _ReaderAppState extends State<ReaderApp> {
           ),
         );
       },
-    ),
-  );
+    );
+  }
 }
 
 class AppShell extends StatefulWidget {
@@ -894,6 +1004,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// IndexedStack 会预构建所有子页，微信读书页改为首次访问后再创建，
   /// 免得每次启动都去读密钥库和微信接口。
   bool _wereadVisited = false;
+  late final Widget _searchTab = SearchScreen(
+    controller: widget.controller,
+    weread: widget.weread,
+  );
+  late final Widget _booklistsTab = BooklistsScreen(
+    controller: widget.controller,
+  );
+  late final Widget _historyTab = HistoryScreen(controller: widget.controller);
+  Widget? _wereadTab;
+
   Future<void> _startupPrompts() async {
     if (!mounted) return;
     if (!c.hideGroupInvite) {
@@ -951,12 +1071,54 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   int _noticeId = 0;
   bool _supportPromptShowing = false;
+  bool _lastReady = false;
+  String _lastThemeStyle = '';
+  bool _lastProbing = false;
+  int _lastHealthyCount = 0;
+  bool _lastAutomatic = true;
+  String _lastHost = '';
+  bool _lastLoggedIn = false;
+  bool _lastHistoryLoading = false;
+
   ReaderController get c => widget.controller;
   @override
   void initState() {
     super.initState();
+    _syncShellSnapshot();
     WidgetsBinding.instance.addObserver(this);
     c.addListener(_notice);
+    c.tabNotifier.addListener(_onTabChanged);
+  }
+
+  void _syncShellSnapshot() {
+    _lastReady = c.ready;
+    _lastThemeStyle = c.themeStyle;
+    _lastProbing = c.probing;
+    _lastHealthyCount = c.healthyCount;
+    _lastAutomatic = c.automatic;
+    _lastHost = c.host;
+    _lastLoggedIn = c.loggedIn;
+    _lastHistoryLoading = c.historyLoading;
+  }
+
+  bool _shellSnapshotChanged() =>
+      _lastReady != c.ready ||
+      _lastThemeStyle != c.themeStyle ||
+      _lastProbing != c.probing ||
+      _lastHealthyCount != c.healthyCount ||
+      _lastAutomatic != c.automatic ||
+      _lastHost != c.host ||
+      _lastLoggedIn != c.loggedIn ||
+      _lastHistoryLoading != c.historyLoading;
+
+  void _onTabChanged() {
+    if (!mounted) return;
+    if (c.selectedTab == 3 && !_wereadVisited) {
+      setState(() {
+        _wereadVisited = true;
+        _wereadTab ??= WereadScreen(controller: widget.weread);
+      });
+    }
   }
 
   Future<void> _showSupportMilestone() async {
@@ -984,13 +1146,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   void _notice() {
     if (!mounted) return;
-    // 搜索页里点「去连接」也会切到这个 tab，同样要按需构建。
-    if (c.selectedTab == 3 && !_wereadVisited) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_wereadVisited) {
-          setState(() => _wereadVisited = true);
-        }
-      });
+    if (_shellSnapshotChanged()) {
+      setState(_syncShellSnapshot);
     }
     if (c.pendingSupportPrompt && !_supportPromptShowing) {
       _supportPromptShowing = true;
@@ -1005,13 +1162,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (c.noticeId == _noticeId) return;
     _noticeId = c.noticeId;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(c.notice),
             behavior: SnackBarBehavior.floating,
           ),
         );
+      }
     });
   }
 
@@ -1032,16 +1190,27 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    c.tabNotifier.removeListener(_onTabChanged);
     c.removeListener(_notice);
     widget.weread.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  void _selectTab(int index) {
+    if (index == 3 && !_wereadVisited) {
+      setState(() {
+        _wereadVisited = true;
+        _wereadTab ??= WereadScreen(controller: widget.weread);
+      });
+    }
+    c.setTab(index);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    if (!c.ready)
+    if (!c.ready) {
       return const Scaffold(
         body: Center(
           child: Column(
@@ -1056,6 +1225,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           ),
         ),
       );
+    }
     if (!_promptsStarted) {
       _promptsStarted = true;
       WidgetsBinding.instance.addPostFrameCallback(
@@ -1064,90 +1234,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
     final navStyle = c.themeStyle;
     final floatingNav = navStyle == 'qq' || navStyle == 'cute';
-    final navigationBar = NavigationBar(
-      height: navStyle == 'business' ? 48 : (floatingNav ? 56 : 52),
-      backgroundColor: switch (navStyle) {
-        'glass' => colors.surface.withValues(alpha: .14),
-        'qq' || 'cute' => colors.surface,
-        'mint' =>
-          Theme.of(context).brightness == Brightness.dark
-              ? colors.surface
-              : Colors.white,
-        _ => colors.surface,
-      },
-      indicatorColor: switch (navStyle) {
-        'classic' => colors.primary.withValues(alpha: .10),
-        'mint' => colors.primary.withValues(alpha: .12),
-        'modern' => colors.primaryContainer.withValues(alpha: .70),
-        'qq' => colors.primary.withValues(alpha: .14),
-        'cute' => colors.primary.withValues(alpha: .16),
-        'business' => colors.primary.withValues(alpha: .12),
-        _ => colors.primaryContainer.withValues(alpha: .68),
-      },
-      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-      selectedIndex: c.selectedTab,
-      onDestinationSelected: (index) {
-        if (index == 3 && !_wereadVisited) {
-          setState(() => _wereadVisited = true);
-        }
-        c.setTab(index);
-      },
-      destinations: [
-        const NavigationDestination(
-          icon: Icon(Icons.menu_book_outlined),
-          selectedIcon: Icon(Icons.menu_book_rounded),
-          label: '首页',
-        ),
-        const NavigationDestination(
-          icon: Icon(Icons.collections_bookmark_outlined),
-          selectedIcon: Icon(Icons.collections_bookmark_rounded),
-          label: '书单',
-        ),
-        const NavigationDestination(
-          icon: Icon(Icons.history_outlined),
-          selectedIcon: Icon(Icons.history_rounded),
-          label: '历史',
-        ),
-        const NavigationDestination(
-          icon: Icon(Icons.auto_stories_outlined),
-          selectedIcon: Icon(Icons.auto_stories_rounded),
-          label: '微信读书',
-        ),
-      ],
-    );
-    final bottomBar = navStyle == 'glass' && !einkMode
-        ? _GlassNavBar(
-            selectedIndex: c.selectedTab,
-            onSelected: (index) {
-              if (index == 3 && !_wereadVisited) {
-                setState(() => _wereadVisited = true);
-              }
-              c.setTab(index);
-            },
-            items: const [
-              _GlassNavItem(
-                Icons.menu_book_outlined,
-                Icons.menu_book_rounded,
-                '首页',
-              ),
-              _GlassNavItem(
-                Icons.collections_bookmark_outlined,
-                Icons.collections_bookmark_rounded,
-                '书单',
-              ),
-              _GlassNavItem(
-                Icons.history_outlined,
-                Icons.history_rounded,
-                '历史',
-              ),
-              _GlassNavItem(
-                Icons.auto_stories_outlined,
-                Icons.auto_stories_rounded,
-                '微信读书',
-              ),
-            ],
-          )
-        : navigationBar;
     final appBar = AppBar(
       toolbarHeight: 48,
       titleSpacing: 0,
@@ -1161,12 +1247,17 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         ],
       ),
       actions: [
-        if (c.selectedTab == 2 && c.loggedIn)
-          IconButton(
-            tooltip: '刷新历史',
-            icon: const Icon(Icons.refresh),
-            onPressed: c.historyLoading ? null : c.loadHistory,
-          ),
+        ValueListenableBuilder<int>(
+          valueListenable: c.tabNotifier,
+          builder: (context, tab, _) {
+            if (tab != 2 || !c.loggedIn) return const SizedBox.shrink();
+            return IconButton(
+              tooltip: '刷新历史',
+              icon: const Icon(Icons.refresh),
+              onPressed: c.historyLoading ? null : c.loadHistory,
+            );
+          },
+        ),
         Padding(
           padding: const EdgeInsets.only(right: 12),
           child: TextButton.icon(
@@ -1205,7 +1296,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               preferredSize: const Size.fromHeight(48),
               child: ClipRect(
                 child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                   child: appBar,
                 ),
               ),
@@ -1216,16 +1307,19 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _FadeIndexedStack(
-              index: c.selectedTab,
-              children: [
-                SearchScreen(controller: c, weread: widget.weread),
-                BooklistsScreen(controller: c),
-                HistoryScreen(controller: c),
-                _wereadVisited
-                    ? WereadScreen(controller: widget.weread)
-                    : const SizedBox.shrink(),
-              ],
+            ValueListenableBuilder<int>(
+              valueListenable: c.tabNotifier,
+              builder: (context, tab, _) => _FadeIndexedStack(
+                index: tab,
+                children: [
+                  _searchTab,
+                  _booklistsTab,
+                  _historyTab,
+                  _wereadVisited
+                      ? (_wereadTab ??= WereadScreen(controller: widget.weread))
+                      : const SizedBox.shrink(),
+                ],
+              ),
             ),
             DownloadEdgeHandle(controller: c),
           ],
@@ -1246,15 +1340,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   right: Radius.circular(28),
                 ),
                 child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                         colors: [
-                          colors.surface.withValues(alpha: .58),
-                          colors.surface.withValues(alpha: .46),
+                          colors.surface.withValues(alpha: .66),
+                          colors.surface.withValues(alpha: .54),
                         ],
                       ),
                       border: Border(
@@ -1282,7 +1376,86 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             removeBottom: true,
             child: DownloadProgressBar(controller: c),
           ),
-          _navBarFor(context, bottomBar, navStyle),
+          ValueListenableBuilder<int>(
+            valueListenable: c.tabNotifier,
+            builder: (context, tab, _) {
+              final navigationBar = NavigationBar(
+                height: navStyle == 'business' ? 48 : (floatingNav ? 56 : 52),
+                backgroundColor: switch (navStyle) {
+                  'glass' => colors.surface.withValues(alpha: .14),
+                  'qq' || 'cute' => colors.surface,
+                  'mint' =>
+                    Theme.of(context).brightness == Brightness.dark
+                        ? colors.surface
+                        : Colors.white,
+                  _ => colors.surface,
+                },
+                indicatorColor: switch (navStyle) {
+                  'classic' => colors.primary.withValues(alpha: .10),
+                  'mint' => colors.primary.withValues(alpha: .12),
+                  'modern' => colors.primaryContainer.withValues(alpha: .70),
+                  'qq' => colors.primary.withValues(alpha: .14),
+                  'cute' => colors.primary.withValues(alpha: .16),
+                  'business' => colors.primary.withValues(alpha: .12),
+                  _ => colors.primaryContainer.withValues(alpha: .68),
+                },
+                labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+                selectedIndex: tab,
+                onDestinationSelected: _selectTab,
+                destinations: const [
+                  NavigationDestination(
+                    icon: Icon(Icons.menu_book_outlined),
+                    selectedIcon: Icon(Icons.menu_book_rounded),
+                    label: '首页',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.collections_bookmark_outlined),
+                    selectedIcon: Icon(Icons.collections_bookmark_rounded),
+                    label: '书单',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.history_outlined),
+                    selectedIcon: Icon(Icons.history_rounded),
+                    label: '历史',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.auto_stories_outlined),
+                    selectedIcon: Icon(Icons.auto_stories_rounded),
+                    label: '微信读书',
+                  ),
+                ],
+              );
+              final bottomBar = navStyle == 'glass' && !einkMode
+                  ? _GlassNavBar(
+                      selectedIndex: tab,
+                      onSelected: _selectTab,
+                      items: const [
+                        _GlassNavItem(
+                          Icons.menu_book_outlined,
+                          Icons.menu_book_rounded,
+                          '首页',
+                        ),
+                        _GlassNavItem(
+                          Icons.collections_bookmark_outlined,
+                          Icons.collections_bookmark_rounded,
+                          '书单',
+                        ),
+                        _GlassNavItem(
+                          Icons.history_outlined,
+                          Icons.history_rounded,
+                          '历史',
+                        ),
+                        _GlassNavItem(
+                          Icons.auto_stories_outlined,
+                          Icons.auto_stories_rounded,
+                          '微信读书',
+                        ),
+                      ],
+                    )
+                  : navigationBar;
+              return _navBarFor(context, bottomBar, navStyle);
+            },
+          ),
         ],
       ),
     );
@@ -1310,7 +1483,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(30),
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   // 玻璃亮边与高光：模拟镜片边缘反光。
@@ -1450,7 +1623,7 @@ class _GlobalUpdateBar extends StatelessWidget {
   }
 }
 
-/// 液态玻璃背景上的模糊光斑（柔和不抢内容）。
+/// 液态玻璃背景上的柔和光斑（用预羽化径向渐变代替每帧 sigma=70 高斯模糊，零 GPU 模糊开销）。
 class _GlassBlob extends StatelessWidget {
   final Color color;
   final double size;
@@ -1459,15 +1632,24 @@ class _GlassBlob extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return IgnorePointer(
-      child: ImageFiltered(
-        imageFilter: ImageFilter.blur(sigmaX: 70, sigmaY: 70),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color.withValues(alpha: dark ? .26 : .34),
+    final peak = dark ? .24 : .32;
+    return RepaintBoundary(
+      child: IgnorePointer(
+        child: SizedBox(
+          width: size * 1.45,
+          height: size * 1.45,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [
+                  color.withValues(alpha: peak),
+                  color.withValues(alpha: peak * .45),
+                  color.withValues(alpha: 0),
+                ],
+                stops: const [0.0, 0.45, 1.0],
+              ),
+            ),
           ),
         ),
       ),
@@ -1587,7 +1769,7 @@ class _ThemeBackdrop extends StatelessWidget {
   }
 }
 
-/// 液态玻璃的流动光斑：缓慢上下浮动，营造柔和的液体感。
+/// 液态玻璃的流动光斑：通过纯 GPU Transform 缓慢浮动，不触发每帧布局重算。
 class _GlassBlobs extends StatefulWidget {
   const _GlassBlobs();
 
@@ -1599,8 +1781,12 @@ class _GlassBlobsState extends State<_GlassBlobs>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 18),
+    duration: const Duration(seconds: 22),
   )..repeat(reverse: true);
+
+  static const _blob1 = _GlassBlob(color: Color(0xff8fc7cf), size: 270);
+  static const _blob2 = _GlassBlob(color: Color(0xffc1b3dd), size: 310);
+  static const _blob3 = _GlassBlob(color: Color(0xff9fcfb8), size: 280);
 
   @override
   void dispose() {
@@ -1610,68 +1796,157 @@ class _GlassBlobsState extends State<_GlassBlobs>
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (context, _) {
-          final t = Curves.easeInOutSine.transform(_ctrl.value);
-          return Stack(
-            children: [
-              Positioned(
-                top: -80 + 26 * t,
-                left: -60 + 30 * t,
-                child: const _GlassBlob(color: Color(0xff8fc7cf), size: 270),
-              ),
-              Positioned(
-                top: 170 - 24 * t,
-                right: -90 + 26 * t,
-                child: const _GlassBlob(color: Color(0xffc1b3dd), size: 310),
-              ),
-              Positioned(
-                bottom: 160 + 20 * t,
-                left: -50 + 34 * (1 - t),
-                child: const _GlassBlob(color: Color(0xff9fcfb8), size: 280),
-              ),
-            ],
-          );
-        },
+    return RepaintBoundary(
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, _) {
+            final t = Curves.easeInOutSine.transform(_ctrl.value);
+            return Stack(
+              children: [
+                Positioned(
+                  top: -130,
+                  left: -110,
+                  child: Transform.translate(
+                    offset: Offset(28 * t, 24 * t),
+                    child: _blob1,
+                  ),
+                ),
+                Positioned(
+                  top: 110,
+                  right: -150,
+                  child: Transform.translate(
+                    offset: Offset(-24 * t, -22 * t),
+                    child: _blob2,
+                  ),
+                ),
+                Positioned(
+                  bottom: 100,
+                  left: -110,
+                  child: Transform.translate(
+                    offset: Offset(30 * (1 - t), -18 * t),
+                    child: _blob3,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
 }
 
-/// 底部栏目切换时做淡入过渡；用叠放 + 透明度保留各页状态（等价 IndexedStack）。
-class _FadeIndexedStack extends StatelessWidget {
+/// 底部栏目切换容器：
+/// - 每页外层套 RepaintBoundary 缓存为 GPU 纹理层，过渡期不重绘列表内容；
+/// - 非当前且非退场页全部 Offstage，空闲时屏幕内只保留 1 个可见页；
+/// - 仅在切换的 180ms 内对进/退两页做纯合成层淡入淡出与轻度位移。
+class _FadeIndexedStack extends StatefulWidget {
   final int index;
   final List<Widget> children;
   const _FadeIndexedStack({required this.index, required this.children});
 
   @override
+  State<_FadeIndexedStack> createState() => _FadeIndexedStackState();
+}
+
+class _FadeIndexedStackState extends State<_FadeIndexedStack>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: einkMode ? Duration.zero : const Duration(milliseconds: 180),
+    value: 1.0,
+  );
+  late final Animation<double> _curved = CurvedAnimation(
+    parent: _anim,
+    curve: Curves.easeOutCubic,
+  );
+  int? _previousIndex;
+  int _direction = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim.addStatusListener(_onStatus);
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _previousIndex != null) {
+      setState(() => _previousIndex = null);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _FadeIndexedStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      if (einkMode) {
+        _previousIndex = null;
+        _anim.value = 1.0;
+      } else {
+        _previousIndex = oldWidget.index;
+        _direction = widget.index > oldWidget.index ? 1 : -1;
+        _anim.forward(from: 0.0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.removeStatusListener(_onStatus);
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final duration = einkMode
-        ? Duration.zero
-        : const Duration(milliseconds: 240);
+    final current = widget.index;
+    final prev = _previousIndex;
+    final incomingSlide = Tween<Offset>(
+      begin: Offset(_direction * 0.04, 0),
+      end: Offset.zero,
+    ).animate(_curved);
+    final outgoingOpacity = Tween<double>(begin: 1.0, end: 0.0).animate(_curved);
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        for (var i = 0; i < children.length; i++)
-          IgnorePointer(
-            ignoring: i != index,
-            // 跟随底部镜片方向做水平平移：向左切换页面左移、向右切换右移。
-            child: AnimatedSlide(
-              offset: Offset((i - index) * .1, 0),
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              child: AnimatedOpacity(
-                opacity: i == index ? 1 : 0,
-                duration: duration,
-                curve: Curves.easeOutCubic,
-                // TickerMode 放在动画内部：否则隐藏页的淡出动画会被停掉。
-                child: TickerMode(enabled: i == index, child: children[i]),
-              ),
-            ),
+        for (var i = 0; i < widget.children.length; i++)
+          _buildSlot(
+            index: i,
+            isCurrent: i == current,
+            isPrevious: prev != null && i == prev,
+            incomingSlide: incomingSlide,
+            outgoingOpacity: outgoingOpacity,
+            child: widget.children[i],
           ),
       ],
+    );
+  }
+
+  Widget _buildSlot({
+    required int index,
+    required bool isCurrent,
+    required bool isPrevious,
+    required Animation<Offset> incomingSlide,
+    required Animation<double> outgoingOpacity,
+    required Widget child,
+  }) {
+    final visible = isCurrent || isPrevious;
+    Widget content = RepaintBoundary(
+      child: TickerMode(enabled: isCurrent, child: child),
+    );
+    if (isCurrent && _previousIndex != null) {
+      content = FadeTransition(
+        opacity: _curved,
+        child: SlideTransition(position: incomingSlide, child: content),
+      );
+    } else if (isPrevious) {
+      content = FadeTransition(opacity: outgoingOpacity, child: content);
+    }
+    return Offstage(
+      offstage: !visible,
+      child: IgnorePointer(ignoring: !isCurrent, child: content),
     );
   }
 }

@@ -7,6 +7,7 @@ import 'package:bookisle/cover_cache.dart';
 import 'package:bookisle/domain.dart';
 import 'package:bookisle/native.dart';
 import 'package:bookisle/screens.dart';
+import 'package:bookisle/tip_page.dart';
 import 'package:bookisle/widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -133,13 +134,6 @@ class _R7Api extends LibraryApi {
   @override
   Future<BookPage> savedBooks(String origin, Session session, int page) async =>
       BookPage(const [], page, 1);
-
-  @override
-  Future<BookPage> recommendations(
-    String origin,
-    Session session,
-    int page,
-  ) async => BookPage(const [], page, 1);
 
   @override
   Future<Set<String>> fetchPersonalDomains(
@@ -417,7 +411,7 @@ void main() {
   });
 
   group('Round 7: Widget tests', () {
-    testWidgets('LoginSheet registers in-app without opening external browser and supports recovery', (tester) async {
+    testWidgets('LoginSheet has clean copy without 应用内注册 and supports password recovery', (tester) async {
       final bridge = _R7Bridge('');
       final api = _R7Api();
       final controller = ReaderController(api: api, native: bridge);
@@ -448,34 +442,118 @@ void main() {
       await tester.tap(find.text('打开登录'));
       await tester.pumpAndSettle();
 
+      expect(find.textContaining('应用内注册'), findsNothing);
+      expect(find.text('注册新账户'), findsOneWidget);
+      expect(find.text('网页登录'), findsOneWidget);
+
       // Test password recovery dialog right inside LoginSheet.
-      await tester.tap(find.text('忘记密码？'));
+      await tester.tap(find.text('忘记密码'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, 'forgot@example.com');
       await tester.tap(find.text('发送重置邮件'));
       await tester.pumpAndSettle();
       expect(api.recoverEmails, ['forgot@example.com']);
       expect(find.text('重置密码邮件已发送，请查收邮箱'), findsOneWidget);
-
-      // Switch to in-app registration tab.
-      await tester.ensureVisible(find.text('没有账户？应用内注册'));
-      await tester.tap(find.text('没有账户？应用内注册'));
-      await tester.pumpAndSettle();
-      expect(find.text('创建 Z-Library 账户'), findsOneWidget);
-      expect(find.text('立即注册'), findsOneWidget);
-
-      final fields = find.byType(TextFormField);
-      await tester.enterText(fields.at(0), 'new@example.com');
-      await tester.enterText(fields.at(1), '书友小张');
-      await tester.enterText(fields.at(2), 'pass1234');
-      await tester.enterText(fields.at(3), 'pass1234');
-      await tester.ensureVisible(find.text('立即注册'));
-      await tester.tap(find.text('立即注册'));
-      await tester.pumpAndSettle();
-
-      expect(controller.loggedIn, isTrue);
-      expect(controller.session!.userId, 'u88');
       expect(bridge.openedUrls, isEmpty);
+    });
+
+    testWidgets('ProfileScreen has clean 登录/注册/设置 and SettingsPage hosts grouped settings', (tester) async {
+      final bridge = _R7Bridge('');
+      final controller = ReaderController(api: _R7Api(), native: bridge);
+      controller.activeOrigin = 'https://z-lib.gd';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ProfileScreen(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('登录'), findsOneWidget);
+      expect(find.text('注册'), findsOneWidget);
+      expect(find.text('应用内注册'), findsNothing);
+      expect(find.text('设置'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsPage(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('显示与外观'), findsOneWidget);
+      expect(find.text('外观'), findsOneWidget);
+      expect(find.text('下载与存储'), findsOneWidget);
+      expect(find.text('下载任务'), findsOneWidget);
+      expect(find.text('下载目录'), findsOneWidget);
+      expect(find.text('清理缓存'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('历史版本'), 200);
+      expect(find.text('捐赠'), findsOneWidget);
+      expect(find.text('历史版本'), findsOneWidget);
+    });
+
+    testWidgets('TipPage places developer QR code above Z-Library official donation entry', (tester) async {
+      final controller = ReaderController(api: _R7Api(), native: _R7Bridge(''));
+      controller.activeOrigin = 'https://z-lib.gd';
+
+      await tester.pumpWidget(
+        MaterialApp(home: TipPage(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      final qrFinder = find.text('微信扫码赞赏开发者 · 金额随意');
+      final officialFinder = find.text('Z-Library 官方捐款');
+      expect(qrFinder, findsOneWidget);
+      expect(officialFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(qrFinder).dy,
+        lessThan(tester.getTopLeft(officialFinder).dy),
+      );
+    });
+
+    test('readUrl strictly prefers file_access_token over query-only reader link and recovers web hash', () async {
+      final api = LibraryApi(
+        transport: _R7Transport({
+          // Initial web long-hash fails EAPI (returns error without readOnlineUrl).
+          '/eapi/book/5722628/longWebHash': NetResponse(
+            200,
+            jsonEncode({'success': 0, 'error': 'Invalid hash'}),
+            Uri.parse('https://libb.la/eapi/book/5722628/longWebHash'),
+          ),
+          // EAPI search recovers the real 6-char hash 402450.
+          '/eapi/book/search': NetResponse(
+            200,
+            jsonEncode({
+              'success': 1,
+              'books': [
+                {'id': 5722628, 'hash': '402450', 'title': '局外人'},
+              ],
+            }),
+            Uri.parse('https://libb.la/eapi/book/search'),
+          ),
+          // Canonical EAPI book endpoint returns signed file_access_token URL.
+          '/eapi/book/5722628/402450': NetResponse(
+            200,
+            jsonEncode({
+              'success': 1,
+              'book': {
+                'readOnlineUrl':
+                    'https://reader.libb.la/read/abc/book/k1/test.html?client_key=k&signature=s&file_access_token=jwt123',
+              },
+            }),
+            Uri.parse('https://libb.la/eapi/book/5722628/402450'),
+          ),
+          // HTML page only had a query URL WITHOUT file_access_token.
+          '/book/5722628/longWebHash': NetResponse(
+            200,
+            '<a href="https://reader.libb.la/read/abc?client_key=k&signature=s">Read</a>',
+            Uri.parse('https://libb.la/book/5722628/longWebHash'),
+          ),
+        }),
+      );
+      const webBook = Book(id: '5722628', hash: 'longWebHash', title: '局外人');
+      final url = await api.readUrl('https://libb.la', null, webBook);
+      expect(url, contains('file_access_token=jwt123'));
     });
 
     testWidgets('BookDetailsSheet renders alternative formats and similar books', (tester) async {

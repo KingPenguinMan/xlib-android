@@ -347,6 +347,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: TipPage()));
     expect(find.text('捐赠'), findsOneWidget);
     expect(find.text('前往 Z-Library 官方捐款页'), findsOneWidget);
-    expect(find.text('赞赏客户端开发者'), findsOneWidget);
+    expect(find.textContaining('赞赏开发者'), findsOneWidget);
   });
 }

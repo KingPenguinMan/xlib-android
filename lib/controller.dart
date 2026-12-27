@@ -2141,9 +2141,10 @@ class ReaderController extends ChangeNotifier {
     changed();
   }
 
-  /// 获取官方在线试读链接（不经过 `/dl/` 下载通道，不消耗每日下载额度）。
-  Future<String?> onlineReadUrl(Book book) =>
-      read<String?>((o, s) => api.readUrl(o, s, book));
+  /// 获取官方在线试读链接（不经过 `/dl/` 下载通道，不消耗每日下载额度，未登录也可试读）。
+  Future<String?> onlineReadUrl(Book book) => loggedIn
+      ? read<String?>((o, s) => api.readUrl(o, s, book))
+      : readAnon<String?>((o) => api.readUrl(o, null, book));
 
   Future<void> search(
     String value, {

@@ -3437,9 +3437,11 @@ class ProfileScreen extends StatelessWidget {
                         const SizedBox(width: 10),
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: () =>
-                                showLogin(context, c, initialRegister: true),
-                            child: const Text('应用内注册'),
+                            onPressed: () => guarded(
+                              context,
+                              () => showRegister(context, c),
+                            ),
+                            child: const Text('注册'),
                           ),
                         ),
                       ],
@@ -3462,6 +3464,9 @@ class ProfileScreen extends StatelessWidget {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: const Icon(Icons.bookmarks_outlined),
                 title: const Text('我的收藏'),
+                subtitle: c.bookmarks.isNotEmpty
+                    ? Text('${c.bookmarks.length} 本')
+                    : null,
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
                   final navigator = Navigator.of(context);
@@ -3485,6 +3490,9 @@ class ProfileScreen extends StatelessWidget {
                   child: const Icon(Icons.download_rounded),
                 ),
                 title: const Text('下载任务'),
+                subtitle: c.downloads.isNotEmpty
+                    ? Text('${c.downloads.length} 条记录')
+                    : null,
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
                   Navigator.pop(context);
@@ -3505,34 +3513,6 @@ class ProfileScreen extends StatelessWidget {
                 minTileHeight: 56,
                 minVerticalPadding: 2,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: const Icon(Icons.folder_open_rounded),
-                title: const Text('下载目录'),
-                subtitle: Text(
-                  c.directory,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => showDirectory(context, c),
-              ),
-              const Divider(),
-              ListTile(
-                dense: false,
-                minTileHeight: 56,
-                minVerticalPadding: 2,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: const Icon(Icons.palette_outlined),
-                title: const Text('外观'),
-                subtitle: Text(themeLabel(c.theme)),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => showTheme(context, c),
-              ),
-              const Divider(),
-              ListTile(
-                dense: false,
-                minTileHeight: 56,
-                minVerticalPadding: 2,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: const Icon(Icons.lan_outlined),
                 title: const Text('连接线路'),
                 subtitle: Text(c.host),
@@ -3540,50 +3520,20 @@ class ProfileScreen extends StatelessWidget {
                 onTap: () => showRoutes(context, c),
               ),
               const Divider(),
-              _CacheClearTile(controller: c),
-              const Divider(),
               ListTile(
                 minTileHeight: 56,
                 dense: false,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: const Icon(Icons.history_rounded),
-                title: const Text('历史版本'),
+                leading: const Icon(Icons.settings_outlined),
+                title: const Text('设置'),
+                subtitle: const Text('外观、下载、缓存、捐赠与版本'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
                   final navigator = Navigator.of(context);
                   navigator.pop();
                   navigator.push(
                     MaterialPageRoute<void>(
-                      builder: (_) => ReleasesPage(controller: c),
-                    ),
-                  );
-                },
-              ),
-              const Divider(),
-              ListTile(
-                minTileHeight: 56,
-                dense: false,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: const Icon(Icons.menu_book_outlined),
-                title: const Text('一起读书'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () =>
-                    guarded(context, () => c.native.openUrl(kReadingClubUrl)),
-              ),
-              const Divider(),
-              ListTile(
-                minTileHeight: 56,
-                dense: false,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: const Icon(Icons.volunteer_activism_outlined),
-                title: const Text('捐赠'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  final navigator = Navigator.of(context);
-                  navigator.pop();
-                  navigator.push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => TipPage(controller: c),
+                      builder: (_) => SettingsPage(controller: c),
                     ),
                   );
                 },
@@ -3591,6 +3541,7 @@ class ProfileScreen extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: 18),
         Center(
           child: Text(
             'xlib ${c.version}',
@@ -3602,9 +3553,156 @@ class ProfileScreen extends StatelessWidget {
   }
 }
 
+/// 独立设置页：按「外观」「下载与存储」「网络」「关于与支持」分组排版。
+class SettingsPage extends StatelessWidget {
+  final ReaderController controller;
+  const SettingsPage({super.key, required this.controller});
+
+  String _themeLabel(ThemeMode mode) => mode == ThemeMode.dark
+      ? '深色模式'
+      : mode == ThemeMode.light
+      ? '浅色模式'
+      : '跟随系统';
+
+  Widget _sectionTitle(BuildContext context, String label) => Padding(
+    padding: const EdgeInsets.fromLTRB(6, 16, 6, 8),
+    child: Text(
+      label,
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        color: Theme.of(context).colorScheme.primary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+
+  Widget _groupCard(List<Widget> children) => Card(
+    margin: EdgeInsets.zero,
+    clipBehavior: Clip.antiAlias,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0) const Divider(height: 1, indent: 56),
+          children[i],
+        ],
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    return Scaffold(
+      appBar: AppBar(title: const Text('设置')),
+      body: AnimatedBuilder(
+        animation: c,
+        builder: (context, _) => ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          children: [
+            _sectionTitle(context, '显示与外观'),
+            _groupCard([
+              ListTile(
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('外观'),
+                subtitle: Text(_themeLabel(c.theme)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => showTheme(context, c),
+              ),
+            ]),
+            _sectionTitle(context, '下载与存储'),
+            _groupCard([
+              ListTile(
+                leading: Badge(
+                  isLabelVisible: c.activeDownloads > 0,
+                  label: Text('${c.activeDownloads}'),
+                  child: const Icon(Icons.download_rounded),
+                ),
+                title: const Text('下载任务'),
+                subtitle: Text(
+                  c.downloads.isEmpty ? '查看与管理下载队列' : '共 ${c.downloads.length} 条记录',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    useSafeArea: true,
+                    builder: (_) => FractionallySizedBox(
+                      heightFactor: .92,
+                      child: DownloadsScreen(controller: c),
+                    ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.folder_open_rounded),
+                title: const Text('下载目录'),
+                subtitle: Text(
+                  c.directory,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => showDirectory(context, c),
+              ),
+              _CacheClearTile(controller: c, horizontalPadding: 16),
+            ]),
+            _sectionTitle(context, '网络与线路'),
+            _groupCard([
+              ListTile(
+                leading: const Icon(Icons.lan_outlined),
+                title: const Text('连接线路'),
+                subtitle: Text(c.host),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => showRoutes(context, c),
+              ),
+            ]),
+            _sectionTitle(context, '支持与关于'),
+            _groupCard([
+              ListTile(
+                leading: const Icon(Icons.volunteer_activism_outlined),
+                title: const Text('捐赠'),
+                subtitle: const Text('赞赏开发者或前往 Z-Library 官方捐款'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => TipPage(controller: c),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.menu_book_outlined),
+                title: const Text('一起读书'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () =>
+                    guarded(context, () => c.native.openUrl(kReadingClubUrl)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.history_rounded),
+                title: const Text('历史版本'),
+                subtitle: Text('当前版本 ${c.version}'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ReleasesPage(controller: c),
+                  ),
+                ),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _CacheClearTile extends StatefulWidget {
   final ReaderController controller;
-  const _CacheClearTile({required this.controller});
+  final double horizontalPadding;
+  const _CacheClearTile({
+    required this.controller,
+    this.horizontalPadding = 4,
+  });
   @override
   State<_CacheClearTile> createState() => _CacheClearTileState();
 }
@@ -3670,7 +3768,7 @@ class _CacheClearTileState extends State<_CacheClearTile> {
       dense: false,
       minTileHeight: 56,
       minVerticalPadding: 2,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      contentPadding: EdgeInsets.symmetric(horizontal: widget.horizontalPadding),
       leading: const Icon(Icons.cleaning_services_outlined),
       title: const Text('清理缓存'),
       subtitle: Text(subtitle),
@@ -3910,14 +4008,10 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
     await load(target: next);
   }
 
-  /// 调用 Z-Library 官方在线阅读器试读（不经过下载通道，不扣每日下载额度）。
+  /// 调用 Z-Library 官方在线阅读器试读（不经过下载通道，不扣每日下载额度，未登录也可试读）。
   Future<void> _openOnlinePreview(BuildContext context) async {
     if (_previewLoading) return;
     final c = widget.controller;
-    if (!c.loggedIn) {
-      await showLogin(context, c);
-      if (!c.loggedIn || !mounted || !context.mounted) return;
-    }
     setState(() => _previewLoading = true);
     try {
       final url = await c.onlineReadUrl(book);
@@ -3942,7 +4036,6 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
             session: c.session,
             extraCookieOrigin: c.activeOrigin,
             extraCookies: c.api.transport.cookies(c.activeOrigin),
-            referer: c.activeOrigin.isNotEmpty ? '${c.activeOrigin}/' : null,
             fallbackBookPageUrl: fallbackBookUrl,
             allowZoom: true,
           ),

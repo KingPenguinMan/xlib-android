@@ -81,12 +81,16 @@ class _WebViewPageState extends State<WebViewPage> {
     return clean.contains('.') ? '.$clean' : null;
   }
 
-  /// 把 App 的登录态和主传输层 Cookie 写进 WebView 的 Cookie 仓库，再去加载页面。
+  /// 把 App 的登录态和主传输层 Cookie 写进主站 origin（避免污染独立 reader 子域会话）。
   Future<void> _prepareCookies() async {
     final s = widget.session;
     try {
       final uri = Uri.parse(widget.url);
-      final targets = <String>{'https://${uri.host}'};
+      final isReaderHost = uri.host.toLowerCase().startsWith('reader.');
+      final targets = <String>{};
+      if (!isReaderHost && uri.host.isNotEmpty) {
+        targets.add('https://${uri.host}');
+      }
       final extra = widget.extraCookieOrigin;
       if (extra != null && extra.startsWith('https://')) {
         targets.add(extra);
@@ -103,7 +107,7 @@ class _WebViewPageState extends State<WebViewPage> {
         allCookies['remix_userid'] = s.userId;
         allCookies['remix_userkey'] = s.userKey;
       }
-      if (allCookies.isNotEmpty) {
+      if (allCookies.isNotEmpty && targets.isNotEmpty) {
         final manager = CookieManager.instance();
         for (final origin in targets) {
           final host = Uri.tryParse(origin)?.host ?? '';
@@ -117,7 +121,7 @@ class _WebViewPageState extends State<WebViewPage> {
               isSecure: true,
               sameSite: HTTPCookieSameSitePolicy.NONE,
             );
-            if (rootDomain != null) {
+            if (!isReaderHost && rootDomain != null) {
               await manager.setCookie(
                 url: WebUri(origin),
                 name: entry.key,
@@ -483,15 +487,13 @@ class _AuthWebViewPageState extends State<AuthWebViewPage> {
   @override
   Widget build(BuildContext context) {
     final isRegister = widget.mode == AuthWebMode.register;
-    final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: Text(isRegister ? '应用内注册' : '应用内网页登录'),
+        title: Text(isRegister ? '注册' : '网页登录'),
         actions: [
-          TextButton.icon(
+          TextButton(
             onPressed: () => _checkSessionCookies(notifyIfMissing: true),
-            icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
-            label: const Text('已完成'),
+            child: const Text('完成'),
           ),
           IconButton(
             tooltip: '刷新',
@@ -506,61 +508,42 @@ class _AuthWebViewPageState extends State<AuthWebViewPage> {
               )
             : null,
       ),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            color: colors.primaryContainer.withValues(alpha: 0.45),
-            child: Text(
-              isRegister
-                  ? '在应用内完成注册与邮箱验证后将自动登录并返回，无需切换外部浏览器。'
-                  : '在应用内完成登录后将自动同步账号并返回。',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
+      body: !_ready
+          ? const Center(child: CircularProgressIndicator())
+          : InAppWebView(
+              initialUrlRequest: URLRequest(
+                url: WebUri(_startUrl),
+                headers: {'Referer': '${widget.origin}/'},
+              ),
+              initialSettings: InAppWebViewSettings(
+                javaScriptEnabled: true,
+                domStorageEnabled: true,
+                databaseEnabled: true,
+                thirdPartyCookiesEnabled: true,
+                javaScriptCanOpenWindowsAutomatically: true,
+                mixedContentMode:
+                    MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
+                userAgent: HttpTransport.userAgent,
+              ),
+              onWebViewCreated: (controller) {
+                _controller = controller;
+              },
+              onProgressChanged: (_, progress) {
+                if (mounted) setState(() => _progress = progress / 100.0);
+              },
+              onUpdateVisitedHistory: (_, url, _) {
+                _lastUrl = url;
+                unawaited(_checkSessionCookies());
+              },
+              onLoadStop: (controller, url) async {
+                _lastUrl = url;
+                if (mounted && _progress < 1) {
+                  setState(() => _progress = 1);
+                }
+                await _tryPrefill(controller);
+                await _checkSessionCookies();
+              },
             ),
-          ),
-          Expanded(
-            child: !_ready
-                ? const Center(child: CircularProgressIndicator())
-                : InAppWebView(
-                    initialUrlRequest: URLRequest(
-                      url: WebUri(_startUrl),
-                      headers: {'Referer': '${widget.origin}/'},
-                    ),
-                    initialSettings: InAppWebViewSettings(
-                      javaScriptEnabled: true,
-                      domStorageEnabled: true,
-                      databaseEnabled: true,
-                      thirdPartyCookiesEnabled: true,
-                      javaScriptCanOpenWindowsAutomatically: true,
-                      mixedContentMode:
-                          MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
-                      userAgent: HttpTransport.userAgent,
-                    ),
-                    onWebViewCreated: (controller) {
-                      _controller = controller;
-                    },
-                    onProgressChanged: (_, progress) {
-                      if (mounted) setState(() => _progress = progress / 100.0);
-                    },
-                    onUpdateVisitedHistory: (_, url, _) {
-                      _lastUrl = url;
-                      unawaited(_checkSessionCookies());
-                    },
-                    onLoadStop: (controller, url) async {
-                      _lastUrl = url;
-                      if (mounted && _progress < 1) {
-                        setState(() => _progress = 1);
-                      }
-                      await _tryPrefill(controller);
-                      await _checkSessionCookies();
-                    },
-                  ),
-          ),
-        ],
-      ),
     );
   }
 }

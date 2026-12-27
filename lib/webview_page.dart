@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -295,6 +296,270 @@ class _WebViewPageState extends State<WebViewPage> {
                   unawaited(_checkReaderFallback(controller, url));
                 },
               ),
+      ),
+    );
+  }
+}
+
+enum AuthWebMode { register, login }
+
+/// 应用内注册 / 网页登录页面：全程停留在 xlib 内部，无需跳到系统浏览器。
+///
+/// - 打开前先清理旧的 `remix_userid`/`remix_userkey` 避免误读历史会话；
+/// - 若用户已在原生表单填好邮箱/昵称/密码，加载后自动预填减少重复输入；
+/// - 实时监听 `CookieManager`，一旦完成注册/邮箱验证并签发登录凭据，自动提取 [Session] 并返回。
+class AuthWebViewPage extends StatefulWidget {
+  final String origin;
+  final AuthWebMode mode;
+  final String initialEmail;
+  final String initialPassword;
+  final String initialName;
+  final Map<String, String> extraCookies;
+
+  const AuthWebViewPage({
+    super.key,
+    required this.origin,
+    required this.mode,
+    this.initialEmail = '',
+    this.initialPassword = '',
+    this.initialName = '',
+    this.extraCookies = const {},
+  });
+
+  @override
+  State<AuthWebViewPage> createState() => _AuthWebViewPageState();
+}
+
+class _AuthWebViewPageState extends State<AuthWebViewPage> {
+  InAppWebViewController? _controller;
+  Timer? _pollTimer;
+  WebUri? _lastUrl;
+  bool _ready = false;
+  bool _prefilled = false;
+  bool _captured = false;
+  double _progress = 0;
+
+  String get _startUrl {
+    final base = widget.origin.endsWith('/')
+        ? widget.origin.substring(0, widget.origin.length - 1)
+        : widget.origin;
+    return widget.mode == AuthWebMode.register
+        ? '$base/registration'
+        : '$base/login';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_prepare());
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _prepare() async {
+    try {
+      final manager = CookieManager.instance();
+      final originUri = WebUri(widget.origin);
+      // 清除旧账号残余登录 Cookie，确保捕获到的是本次新注册/登录的凭据。
+      await manager.deleteCookie(url: originUri, name: 'remix_userid');
+      await manager.deleteCookie(url: originUri, name: 'remix_userkey');
+      final host = Uri.tryParse(widget.origin)?.host ?? '';
+      if (host.contains('.')) {
+        await manager.deleteCookie(
+          url: originUri,
+          name: 'remix_userid',
+          domain: '.$host',
+        );
+        await manager.deleteCookie(
+          url: originUri,
+          name: 'remix_userkey',
+          domain: '.$host',
+        );
+      }
+      for (final entry in widget.extraCookies.entries) {
+        if (entry.key == 'remix_userid' || entry.key == 'remix_userkey') {
+          continue;
+        }
+        await manager.setCookie(
+          url: originUri,
+          name: entry.key,
+          value: entry.value,
+          path: '/',
+          isSecure: true,
+          sameSite: HTTPCookieSameSitePolicy.NONE,
+        );
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _ready = true);
+    _pollTimer = Timer.periodic(
+      const Duration(milliseconds: 1400),
+      (_) => unawaited(_checkSessionCookies()),
+    );
+  }
+
+  Future<void> _tryPrefill(InAppWebViewController controller) async {
+    if (_prefilled) return;
+    if (widget.initialEmail.isEmpty &&
+        widget.initialPassword.isEmpty &&
+        widget.initialName.isEmpty) {
+      return;
+    }
+    _prefilled = true;
+    final payload = jsonEncode({
+      'email': widget.initialEmail,
+      'password': widget.initialPassword,
+      'name': widget.initialName,
+    });
+    try {
+      await controller.evaluateJavascript(
+        source: '''
+          (function() {
+            var d = $payload;
+            function fill(sel, val) {
+              if (!val) return;
+              var el = document.querySelector(sel);
+              if (!el || el.value) return;
+              el.value = val;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            fill('input[name="email"], input[type="email"]', d.email);
+            fill('input[name="password"], input[type="password"]', d.password);
+            fill('input[name="name"], input[name="nickname"]', d.name);
+          })();
+        ''',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _checkSessionCookies({bool notifyIfMissing = false}) async {
+    if (_captured || !mounted) return;
+    try {
+      final manager = CookieManager.instance();
+      final urls = <WebUri>[
+        ?_lastUrl,
+        WebUri(widget.origin),
+      ];
+      String userId = '';
+      String userKey = '';
+      for (final target in urls) {
+        final cookies = await manager.getCookies(url: target);
+        for (final c in cookies) {
+          final val = '${c.value ?? ''}'.trim();
+          if (c.name == 'remix_userid' && val.isNotEmpty && val != '0') {
+            userId = val;
+          } else if (c.name == 'remix_userkey' && val.length >= 6) {
+            userKey = val;
+          }
+        }
+        if (userId.isNotEmpty && userKey.isNotEmpty) break;
+      }
+      if (userId.isNotEmpty && userKey.isNotEmpty) {
+        _captured = true;
+        _pollTimer?.cancel();
+        if (mounted) {
+          Navigator.of(context).pop(
+            Session(userId, userKey, widget.initialEmail.trim()),
+          );
+        }
+        return;
+      }
+    } catch (_) {}
+    if (notifyIfMissing && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('尚未检测到登录状态，请先完成页面内的注册或邮箱验证'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isRegister = widget.mode == AuthWebMode.register;
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(isRegister ? '应用内注册' : '应用内网页登录'),
+        actions: [
+          TextButton.icon(
+            onPressed: () => _checkSessionCookies(notifyIfMissing: true),
+            icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
+            label: const Text('已完成'),
+          ),
+          IconButton(
+            tooltip: '刷新',
+            icon: const Icon(Icons.refresh),
+            onPressed: () => _controller?.reload(),
+          ),
+        ],
+        bottom: _ready && _progress > 0 && _progress < 1
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(2),
+                child: LinearProgressIndicator(value: _progress, minHeight: 2),
+              )
+            : null,
+      ),
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            color: colors.primaryContainer.withValues(alpha: 0.45),
+            child: Text(
+              isRegister
+                  ? '在应用内完成注册与邮箱验证后将自动登录并返回，无需切换外部浏览器。'
+                  : '在应用内完成登录后将自动同步账号并返回。',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+            ),
+          ),
+          Expanded(
+            child: !_ready
+                ? const Center(child: CircularProgressIndicator())
+                : InAppWebView(
+                    initialUrlRequest: URLRequest(
+                      url: WebUri(_startUrl),
+                      headers: {'Referer': '${widget.origin}/'},
+                    ),
+                    initialSettings: InAppWebViewSettings(
+                      javaScriptEnabled: true,
+                      domStorageEnabled: true,
+                      databaseEnabled: true,
+                      thirdPartyCookiesEnabled: true,
+                      javaScriptCanOpenWindowsAutomatically: true,
+                      mixedContentMode:
+                          MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
+                      userAgent: HttpTransport.userAgent,
+                    ),
+                    onWebViewCreated: (controller) {
+                      _controller = controller;
+                    },
+                    onProgressChanged: (_, progress) {
+                      if (mounted) setState(() => _progress = progress / 100.0);
+                    },
+                    onUpdateVisitedHistory: (_, url, _) {
+                      _lastUrl = url;
+                      unawaited(_checkSessionCookies());
+                    },
+                    onLoadStop: (controller, url) async {
+                      _lastUrl = url;
+                      if (mounted && _progress < 1) {
+                        setState(() => _progress = 1);
+                      }
+                      await _tryPrefill(controller);
+                      await _checkSessionCookies();
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

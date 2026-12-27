@@ -9,6 +9,7 @@ import 'controller.dart';
 import 'cover_cache.dart';
 import 'eink.dart';
 import 'domain.dart';
+import 'webview_page.dart';
 
 class BrandMark extends StatelessWidget {
   final double size;
@@ -478,33 +479,105 @@ Future<void> guarded(
 
 Future<bool> showLogin(
   BuildContext context,
-  ReaderController controller,
-) async =>
+  ReaderController controller, {
+  bool initialRegister = false,
+}) async =>
     await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => LoginSheet(controller: controller),
+      builder: (_) => LoginSheet(
+        controller: controller,
+        initialRegister: initialRegister,
+      ),
     ) ??
     false;
 
 class LoginSheet extends StatefulWidget {
   final ReaderController controller;
-  const LoginSheet({super.key, required this.controller});
+  final bool initialRegister;
+  const LoginSheet({
+    super.key,
+    required this.controller,
+    this.initialRegister = false,
+  });
   @override
   State<LoginSheet> createState() => _LoginSheetState();
 }
 
 class _LoginSheetState extends State<LoginSheet> {
-  final email = TextEditingController(), password = TextEditingController();
+  final email = TextEditingController();
+  final password = TextEditingController();
+  final confirmPassword = TextEditingController();
+  final nickname = TextEditingController();
   final form = GlobalKey<FormState>();
-  bool busy = false, obscure = true;
+  late bool registerMode = widget.initialRegister;
+  bool busy = false;
+  bool obscure = true;
+  bool obscureConfirm = true;
   String error = '';
+  String notice = '';
+
   @override
   void dispose() {
     email.dispose();
     password.dispose();
+    confirmPassword.dispose();
+    nickname.dispose();
     super.dispose();
+  }
+
+  Future<void> _openInAppAuth(AuthWebMode mode) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      await widget.controller.ensureRoute();
+      final origin = widget.controller.activeOrigin;
+      if (origin.isEmpty) throw const ApiException('当前暂无可用线路，请先切换线路');
+      if (!mounted) return;
+      final captured = await Navigator.of(context).push<Session>(
+        MaterialPageRoute(
+          builder: (_) => AuthWebViewPage(
+            origin: origin,
+            mode: mode,
+            initialEmail: email.text.trim(),
+            initialPassword: password.text,
+            initialName: nickname.text.trim(),
+            extraCookies: widget.controller.api.transport.cookies(origin),
+          ),
+        ),
+      );
+      if (captured != null && captured.valid) {
+        await widget.controller.adoptSession(captured);
+        widget.controller.say(
+          mode == AuthWebMode.register ? '注册并登录成功' : '登录成功',
+        );
+        if (mounted) Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _showRecoverDialog() async {
+    final sentMsg = await showDialog<String>(
+      context: context,
+      builder: (_) => _PasswordRecoveryDialog(
+        controller: widget.controller,
+        initialEmail: email.text.trim(),
+      ),
+    );
+    if (sentMsg != null && sentMsg.isNotEmpty && mounted) {
+      setState(() {
+        error = '';
+        notice = sentMsg;
+      });
+    }
   }
 
   Future<void> submit() async {
@@ -512,10 +585,33 @@ class _LoginSheetState extends State<LoginSheet> {
     setState(() {
       busy = true;
       error = '';
+      notice = '';
     });
     try {
-      await widget.controller.login(email.text, password.text);
-      if (mounted) Navigator.pop(context, true);
+      if (!registerMode) {
+        await widget.controller.login(email.text, password.text);
+        if (mounted) Navigator.pop(context, true);
+      } else {
+        final result = await widget.controller.register(
+          email.text,
+          password.text,
+          name: nickname.text,
+        );
+        if (!mounted) return;
+        if (result.signedIn) {
+          widget.controller.say(
+            result.message.isNotEmpty ? result.message : '注册成功，已自动登录',
+          );
+          Navigator.pop(context, true);
+          return;
+        }
+        // 需要邮箱验证码或人机验证：直接无缝接力到应用内注册页，不跳外部浏览器。
+        setState(() {
+          busy = false;
+          notice = result.message;
+        });
+        await _openInAppAuth(AuthWebMode.register);
+      }
     } catch (e) {
       if (mounted) setState(() => error = '$e');
     } finally {
@@ -524,125 +620,355 @@ class _LoginSheetState extends State<LoginSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    child: Padding(
-      padding: EdgeInsets.fromLTRB(
-        24,
-        4,
-        24,
-        24 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Form(
-        key: form,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const BrandMark(),
-            const SizedBox(height: 18),
-            Text('欢迎来到 xlib', style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 6),
-            Text(
-              '使用你的 Z-Library 账户登录',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SingleChildScrollView(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          4,
+          24,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Form(
+          key: form,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const BrandMark(),
+              const SizedBox(height: 14),
+              Text(
+                registerMode ? '创建 Z-Library 账户' : '欢迎来到 xlib',
+                style: Theme.of(context).textTheme.headlineSmall,
               ),
-            ),
-            const SizedBox(height: 12),
-            AnimatedBuilder(
-              animation: widget.controller,
-              builder: (context, _) => TextButton.icon(
-                onPressed: busy
-                    ? null
-                    : () => showRoutes(context, widget.controller),
-                icon: const Icon(Icons.lan_outlined, size: 17),
-                label: Text('当前线路：${widget.controller.host}'),
+              const SizedBox(height: 6),
+              Text(
+                registerMode
+                    ? '直接在应用内注册，完成后自动登录并同步收藏'
+                    : '使用你的 Z-Library 账户登录',
+                style: TextStyle(color: colors.onSurfaceVariant),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: email,
-              enabled: !busy,
-              keyboardType: TextInputType.emailAddress,
-              autofillHints: const [AutofillHints.username],
-              decoration: const InputDecoration(
-                labelText: '邮箱',
-                prefixIcon: Icon(Icons.alternate_email),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment<bool>(
+                      value: false,
+                      label: Text('登录'),
+                      icon: Icon(Icons.login_rounded, size: 17),
+                    ),
+                    ButtonSegment<bool>(
+                      value: true,
+                      label: Text('注册'),
+                      icon: Icon(Icons.person_add_alt_1_rounded, size: 17),
+                    ),
+                  ],
+                  selected: {registerMode},
+                  onSelectionChanged: busy
+                      ? null
+                      : (selection) => setState(() {
+                            registerMode = selection.first;
+                            error = '';
+                            notice = '';
+                          }),
+                ),
               ),
-              validator: (v) => (v ?? '').contains('@') ? null : '请输入有效邮箱',
-            ),
-            const SizedBox(height: 14),
-            TextFormField(
-              controller: password,
-              enabled: !busy,
-              obscureText: obscure,
-              autofillHints: const [AutofillHints.password],
-              onFieldSubmitted: (_) => submit(),
-              decoration: InputDecoration(
-                labelText: '密码',
-                prefixIcon: const Icon(Icons.lock_outline),
-                suffixIcon: IconButton(
-                  tooltip: obscure ? '显示密码' : '隐藏密码',
-                  onPressed: () => setState(() => obscure = !obscure),
-                  icon: Icon(
-                    obscure
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
+              const SizedBox(height: 8),
+              AnimatedBuilder(
+                animation: widget.controller,
+                builder: (context, _) => TextButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () => showRoutes(context, widget.controller),
+                  icon: const Icon(Icons.lan_outlined, size: 17),
+                  label: Text('当前线路：${widget.controller.host}'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: email,
+                enabled: !busy,
+                keyboardType: TextInputType.emailAddress,
+                autofillHints: const [AutofillHints.email],
+                decoration: const InputDecoration(
+                  labelText: '邮箱',
+                  prefixIcon: Icon(Icons.alternate_email),
+                ),
+                validator: (v) {
+                  final text = (v ?? '').trim();
+                  return text.contains('@') && text.contains('.')
+                      ? null
+                      : '请输入有效邮箱';
+                },
+              ),
+              if (registerMode) ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: nickname,
+                  enabled: !busy,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: '昵称（选填）',
+                    hintText: '留空则默认使用邮箱前缀',
+                    prefixIcon: Icon(Icons.badge_outlined),
                   ),
                 ),
+              ],
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: password,
+                enabled: !busy,
+                obscureText: obscure,
+                autofillHints: [
+                  registerMode
+                      ? AutofillHints.newPassword
+                      : AutofillHints.password,
+                ],
+                onFieldSubmitted: (_) {
+                  if (!registerMode) submit();
+                },
+                decoration: InputDecoration(
+                  labelText: registerMode ? '设置密码（6–32 位）' : '密码',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    tooltip: obscure ? '显示密码' : '隐藏密码',
+                    onPressed: () => setState(() => obscure = !obscure),
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                    ),
+                  ),
+                ),
+                validator: (v) {
+                  final value = v ?? '';
+                  if (value.isEmpty) return '请输入密码';
+                  if (registerMode && (value.length < 6 || value.length > 32)) {
+                    return '密码长度需在 6–32 位之间';
+                  }
+                  return null;
+                },
               ),
-              validator: (v) => (v ?? '').isEmpty ? '请输入密码' : null,
-            ),
-            if (error.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  error,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+              if (registerMode) ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: confirmPassword,
+                  enabled: !busy,
+                  obscureText: obscureConfirm,
+                  onFieldSubmitted: (_) => submit(),
+                  decoration: InputDecoration(
+                    labelText: '确认密码',
+                    prefixIcon: const Icon(Icons.lock_reset_outlined),
+                    suffixIcon: IconButton(
+                      tooltip: obscureConfirm ? '显示密码' : '隐藏密码',
+                      onPressed: () =>
+                          setState(() => obscureConfirm = !obscureConfirm),
+                      icon: Icon(
+                        obscureConfirm
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                      ),
+                    ),
+                  ),
+                  validator: (v) =>
+                      v == password.text ? null : '两次输入的密码不一致',
+                ),
+              ],
+              if (!registerMode)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      TextButton(
+                        onPressed: busy ? null : _showRecoverDialog,
+                        child: const Text('忘记密码？'),
+                      ),
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => _openInAppAuth(AuthWebMode.login),
+                        child: const Text('应用内网页登录'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (notice.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: colors.primaryContainer.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      notice,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: colors.onSurface,
+                          ),
+                    ),
+                  ),
+                ),
+              if (error.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Text(
+                    error,
+                    style: TextStyle(color: colors.error),
+                  ),
+                ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: busy ? null : submit,
+                  child: busy
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(registerMode ? '立即注册' : '登录并开始找书'),
                 ),
               ),
-            const SizedBox(height: 22),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: busy ? null : submit,
-                child: busy
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('登录并开始找书'),
+              const SizedBox(height: 10),
+              if (registerMode)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => _openInAppAuth(AuthWebMode.register),
+                    icon: const Icon(Icons.verified_user_outlined, size: 18),
+                    label: const Text('应用内网页注册（含邮箱验证）'),
+                  ),
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => setState(() {
+                              registerMode = true;
+                              error = '';
+                              notice = '';
+                            }),
+                    icon: const Icon(Icons.person_add_alt_1_rounded),
+                    label: const Text('没有账户？应用内注册'),
+                  ),
+                ),
+              const SizedBox(height: 10),
+              Text(
+                '密码不会保存；登录凭据保存在本机应用数据中。',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '密码不会保存；登录凭据保存在本机应用数据中。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        try {
-                          await widget.controller.ensureRoute();
-                          await widget.controller.native.openUrl(
-                            '${widget.controller.activeOrigin}/register',
-                          );
-                        } catch (e) {
-                          if (mounted) setState(() => error = '$e');
-                        }
-                      },
-                icon: const Icon(Icons.person_add_alt_1_rounded),
-                label: const Text('没有账户？前往注册'),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _PasswordRecoveryDialog extends StatefulWidget {
+  final ReaderController controller;
+  final String initialEmail;
+  const _PasswordRecoveryDialog({
+    required this.controller,
+    required this.initialEmail,
+  });
+  @override
+  State<_PasswordRecoveryDialog> createState() =>
+      _PasswordRecoveryDialogState();
+}
+
+class _PasswordRecoveryDialogState extends State<_PasswordRecoveryDialog> {
+  late final TextEditingController _email = TextEditingController(
+    text: widget.initialEmail,
+  );
+  bool _sending = false;
+  String _error = '';
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final addr = _email.text.trim();
+    if (!addr.contains('@') || !addr.contains('.')) {
+      setState(() => _error = '请输入有效邮箱');
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _error = '';
+    });
+    try {
+      final msg = await widget.controller.recoverPassword(addr);
+      if (mounted) Navigator.pop(context, msg);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _error = '$e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('找回密码'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('输入注册邮箱，Z-Library 会发送重置密码链接到你的邮箱。'),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _email,
+          enabled: !_sending,
+          keyboardType: TextInputType.emailAddress,
+          onSubmitted: (_) => _send(),
+          decoration: const InputDecoration(
+            labelText: '注册邮箱',
+            prefixIcon: Icon(Icons.alternate_email),
+          ),
+        ),
+        if (_error.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            _error,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.error,
+              fontSize: 13,
+            ),
+          ),
+        ],
+      ],
     ),
+    actions: [
+      TextButton(
+        onPressed: _sending ? null : () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: _sending ? null : _send,
+        child: _sending
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Text('发送重置邮件'),
+      ),
+    ],
   );
 }
 

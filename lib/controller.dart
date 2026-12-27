@@ -1083,10 +1083,33 @@ class ReaderController extends ChangeNotifier {
     await refreshDownloads();
   }
 
+  /// 一键清空所有「已完成」的下载记录（保留本地文件）。
+  Future<int> clearCompletedDownloads() async {
+    final completed = downloads
+        .where((d) => d.complete)
+        .map((d) => d.id)
+        .toList();
+    if (completed.isEmpty) return 0;
+    selectedDownloadIds.removeAll(completed);
+    for (final id in completed) {
+      await native.removeRecord(id, deleteFile: false);
+    }
+    await refreshDownloads();
+    return completed.length;
+  }
+
   /// 收藏 / 取消收藏。先乐观更新本地，再同步到 zlib 云端收藏，
   /// 这样同一账号在其他设备登录也能看到。云端失败会回滚本地并抛错。
   Future<List<Book>> authorBooks(String authorProfile) =>
       read((o, ss) => api.authorBooks(o, ss, authorProfile));
+
+  Future<List<Book>> similarBooks(Book book) => loggedIn
+      ? read((o, s) => api.similarBooks(o, s, book))
+      : readAnon((o) => api.similarBooks(o, null, book));
+
+  Future<List<Book>> bookFormats(Book book) => loggedIn
+      ? read((o, s) => api.bookFormats(o, s, book))
+      : readAnon((o) => api.bookFormats(o, null, book));
 
   Future<({int total, List<Map<String, dynamic>> items})> bookComments(
     Book book,
@@ -1970,11 +1993,7 @@ class ReaderController extends ChangeNotifier {
   Future<T> readAnon<T>(Future<T> Function(String origin) request) =>
       _executeWithFailover(request);
 
-  Future<void> login(String email, String password) async {
-    final trimmed = email.trim();
-    final s = await _executeWithFailover(
-      (origin) => api.login(origin, trimmed, password),
-    );
+  Future<void> _applySession(Session s) async {
     await native.saveSession(s);
     session = s;
     api.activeSession = s;
@@ -1986,6 +2005,98 @@ class ReaderController extends ChangeNotifier {
     unawaited(loadProfile());
     unawaited(loadRecommendations());
     unawaited(loadBookmarks(pushLocal: true));
+  }
+
+  Future<void> login(String email, String password) async {
+    final trimmed = email.trim();
+    final s = await _executeWithFailover(
+      (origin) => api.login(origin, trimmed, password),
+    );
+    await _applySession(s);
+  }
+
+  /// 软件内注册新账号。若直接返回登录凭据则立即完成登录与数据同步。
+  Future<RegistrationResult> register(
+    String email,
+    String password, {
+    String name = '',
+  }) async {
+    final trimmed = email.trim();
+    final result = await _executeWithFailover(
+      (origin) => api.register(origin, trimmed, password, name: name),
+    );
+    if (result.signedIn) {
+      await _applySession(result.session!);
+    }
+    return result;
+  }
+
+  /// 接管应用内网页注册/登录捕获到的 `remix_userid`/`remix_userkey` 会话。
+  Future<void> adoptSession(Session raw) async {
+    if (!raw.valid) throw const ApiException('登录凭据无效，请重试');
+    var verified = raw;
+    try {
+      verified = await _executeWithFailover(
+        (origin) => api.verifySession(origin, raw),
+      );
+    } catch (_) {
+      // 网络波动时保留已捕获凭据，后续拉取 profile 会继续校验。
+    }
+    await _applySession(verified);
+  }
+
+  /// 软件内找回密码（向邮箱发送重置链接）。
+  Future<String> recoverPassword(String email) => _executeWithFailover(
+    (origin) => api.recoverPassword(origin, email.trim()),
+  );
+
+  bool get hasActiveSearchFilters =>
+      language.isNotEmpty ||
+      format.isNotEmpty ||
+      searchYearFrom != null ||
+      searchYearTo != null ||
+      searchOrder.isNotEmpty;
+
+  void resetSearchFilters() {
+    language = '';
+    format = '';
+    searchYearFrom = null;
+    searchYearTo = null;
+    searchOrder = '';
+    changed();
+  }
+
+  /// 统计应用可清理缓存（封面磁盘缓存 + 首页书单缓存）。
+  Future<({int files, int bytes})> cacheStats() async {
+    final cover = await CoverDiskCache.instance.stats();
+    var files = cover.files;
+    var bytes = cover.bytes;
+    try {
+      final homeCache = await _homeSectionsCacheFile();
+      if (homeCache != null && await homeCache.exists()) {
+        files++;
+        bytes += await homeCache.length();
+      }
+    } catch (_) {}
+    return (files: files, bytes: bytes);
+  }
+
+  /// 一键清理应用缓存（封面磁盘缓存 + 内存图片缓存 + 首页缓存，不删除已下载图书与账号）。
+  Future<int> clearCaches() async {
+    var freed = await CoverDiskCache.instance.clear();
+    try {
+      final homeCache = await _homeSectionsCacheFile();
+      if (homeCache != null && await homeCache.exists()) {
+        freed += await homeCache.length();
+        await homeCache.delete();
+      }
+    } catch (_) {}
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    } catch (_) {}
+    changed();
+    return freed;
   }
 
   Future<void> logout() async {

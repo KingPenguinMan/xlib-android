@@ -21,6 +21,20 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+class RegistrationResult {
+  final Session? session;
+  final bool needsVerification;
+  final String message;
+  final String? webUrl;
+  const RegistrationResult({
+    this.session,
+    this.needsVerification = false,
+    this.message = '',
+    this.webUrl,
+  });
+  bool get signedIn => session != null && session!.valid;
+}
+
 String solveProof(String token) {
   if (!RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(token)) return '';
   final index = int.parse(token[0], radix: 16);
@@ -577,6 +591,214 @@ class LibraryApi {
     );
     if (!session.valid) throw const ApiException('当前线路暂时无法完成登录，请换线后重试');
     return session;
+  }
+
+  String _localizeAuthError(String raw) {
+    final cleaned = plainText(raw);
+    final lower = cleaned.toLowerCase();
+    if (lower.contains('already exist') || lower.contains('already registered')) {
+      return '该邮箱已注册，请直接登录或使用忘记密码';
+    }
+    if (lower.contains('email is incorrect') ||
+        lower.contains('invalid email') ||
+        lower.contains('incorrect email')) {
+      return '邮箱格式不正确，请检查后重试';
+    }
+    if (lower.contains('password length') ||
+        (lower.contains('password') && lower.contains('between'))) {
+      return '密码长度需在 6–32 位之间';
+    }
+    if (lower.contains('required info')) {
+      return '请填写完整的注册信息';
+    }
+    if (lower.contains('no user found')) {
+      return '未找到该邮箱对应的账户，请核对邮箱地址';
+    }
+    if (lower.contains('too many') ||
+        lower.contains('rate limit') ||
+        lower.contains('#ipd')) {
+      return '当前线路请求过于频繁，请稍后重试或改用应用内网页验证';
+    }
+    return cleaned.isEmpty ? '当前线路暂不可用，请换线后重试' : cleaned;
+  }
+
+  /// 软件内注册 Z-Library 账户（通过 `/rpc.php` `action=registration` 提交）。
+  ///
+  /// 若服务器直接签发 `remix_userid`/`remix_userkey` 会立即返回有效 [Session]；
+  /// 若服务器要求邮箱验证码或人机校验，则返回 `needsVerification: true` 交由应用内注册页接力。
+  Future<RegistrationResult> register(
+    String origin,
+    String email,
+    String password, {
+    String name = '',
+  }) async {
+    final trimmedEmail = email.trim();
+    final nickname = name.trim().isNotEmpty
+        ? name.trim()
+        : trimmedEmail.split('@').first;
+    final res = await transport.request(
+      origin,
+      '/rpc.php',
+      method: 'POST',
+      form: {
+        'email': trimmedEmail,
+        'password': password,
+        'name': nickname,
+        'action': 'registration',
+        'isModal': 'true',
+        'site_mode': 'books',
+        'isSingleLogin': '1',
+        'redirectUrl': '',
+        'gg_json_mode': '1',
+      },
+      timeout: const Duration(seconds: 45),
+    );
+    final data = decode(res, requireSuccess: false);
+    final response = data['response'] is Map
+        ? Map<String, dynamic>.from(data['response'] as Map)
+        : const <String, dynamic>{};
+
+    final validationError = response['validationError'];
+    if (validationError == true ||
+        (validationError != null &&
+            '$validationError'.isNotEmpty &&
+            '$validationError' != 'false')) {
+      final rawMsg = textValue(response['message']).isNotEmpty
+          ? textValue(response['message'])
+          : '$validationError';
+      throw ApiException(_localizeAuthError(rawMsg));
+    }
+
+    final errors = data['errors'];
+    if (errors is List && errors.isNotEmpty) {
+      final first = errors.first;
+      final rawMsg = first is Map
+          ? textValue(first['message'] ?? first['error'] ?? first)
+          : '$first';
+      if (rawMsg.trim().isNotEmpty) {
+        throw ApiException(_localizeAuthError(rawMsg));
+      }
+    }
+
+    final user = data['user'] is Map
+        ? Map<String, dynamic>.from(data['user'] as Map)
+        : const <String, dynamic>{};
+    final cookies = transport.cookies(res.uri.origin);
+    final userId = textValue(
+      cookies['remix_userid'] ??
+          response['user_id'] ??
+          response['userid'] ??
+          user['id'],
+    ).trim();
+    final userKey = textValue(
+      cookies['remix_userkey'] ??
+          response['user_key'] ??
+          response['userkey'] ??
+          user['remix_userkey'] ??
+          user['remix_user_key'],
+    ).trim();
+    if (userId.isNotEmpty && userId != '0' && userKey.isNotEmpty) {
+      return RegistrationResult(
+        session: Session(userId, userKey, trimmedEmail),
+        message: '注册成功，已自动登录',
+      );
+    }
+
+    final serverMsg = plainText(
+      response['message'] ?? data['message'] ?? data['error'] ?? '',
+    );
+    return RegistrationResult(
+      needsVerification: true,
+      message: serverMsg.isNotEmpty
+          ? serverMsg
+          : '已提交注册，请在应用内完成邮箱验证码确认或安全验证',
+      webUrl: '${res.uri.origin}/registration',
+    );
+  }
+
+  /// 软件内发起 Z-Library 密码重置邮件（`/eapi/user/password-recovery`）。
+  Future<String> recoverPassword(String origin, String email) async {
+    final trimmed = email.trim();
+    final res = await transport.request(
+      origin,
+      '/eapi/user/password-recovery',
+      method: 'POST',
+      form: {'email': trimmed},
+      timeout: const Duration(seconds: 30),
+    );
+    final data = decode(res, requireSuccess: false);
+    if (intValue(data['success']) == 1) {
+      final msg = plainText(data['message'] ?? '');
+      return msg.isNotEmpty ? msg : '重置密码邮件已发送，请查收邮箱（含垃圾邮件箱）';
+    }
+    throw ApiException(
+      _localizeAuthError(textValue(data['error'] ?? data['message'])),
+    );
+  }
+
+  /// 校验从应用内网页鉴权提取的 `remix_userid`/`remix_userkey` 并补齐邮箱。
+  Future<Session> verifySession(String origin, Session session) async {
+    final info = await profile(origin, session);
+    final resolvedEmail = session.email.trim().isNotEmpty
+        ? session.email.trim()
+        : textValue(info['email']).trim();
+    return Session(session.userId, session.userKey, resolvedEmail);
+  }
+
+  /// 获取相似图书推荐（`/eapi/book/{id}/{hash}/similar`，免登录可用）。
+  Future<List<Book>> similarBooks(
+    String origin,
+    Session? session,
+    Book book,
+  ) async {
+    if (!book.downloadable) return const [];
+    final r = await transport.request(
+      origin,
+      '/eapi/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}/similar',
+      session: session,
+      timeout: const Duration(seconds: 15),
+    );
+    final data = decode(r, requireSuccess: false);
+    if (intValue(data['success']) != 1) return const [];
+    final rawList = (data['books'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) => Book.fromJson(Map<String, dynamic>.from(m)))
+        .where((b) => b.downloadable && b.ref != book.ref)
+        .take(16)
+        .toList();
+    if (rawList.isEmpty) return const [];
+    return _resolveCovers(BookPage(rawList, 1, 1), origin).books;
+  }
+
+  /// 获取同书的其他格式/版本（`/eapi/book/{id}/{hash}/formats`）。
+  Future<List<Book>> bookFormats(
+    String origin,
+    Session? session,
+    Book book,
+  ) async {
+    if (!book.downloadable) return const [];
+    final r = await transport.request(
+      origin,
+      '/eapi/book/${Uri.encodeComponent(book.id)}/${Uri.encodeComponent(book.hash)}/formats',
+      session: session,
+      timeout: const Duration(seconds: 15),
+    );
+    final data = decode(r, requireSuccess: false);
+    if (intValue(data['success']) != 1) return const [];
+    final rawList = (data['books'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) {
+          final map = Map<String, dynamic>.from(m);
+          map.putIfAbsent('title', () => book.title);
+          map.putIfAbsent('author', () => book.author);
+          map.putIfAbsent('cover', () => book.cover);
+          return Book.fromJson(map);
+        })
+        .where((b) => b.downloadable && b.ref != book.ref)
+        .take(12)
+        .toList();
+    if (rawList.isEmpty) return const [];
+    return _resolveCovers(BookPage(rawList, 1, 1), origin).books;
   }
 
   Future<Book> details(String origin, Session session, Book book) async {

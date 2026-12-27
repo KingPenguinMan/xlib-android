@@ -184,4 +184,43 @@ class CoverDiskCache {
       }
     } catch (_) {}
   }
+
+  /// 统计封面磁盘缓存当前文件数与占用字节数。
+  Future<({int files, int bytes})> stats() async {
+    final dir = _dir;
+    if (dir == null) return (files: 0, bytes: 0);
+    var files = 0;
+    var bytes = 0;
+    try {
+      if (!await dir.exists()) return (files: 0, bytes: 0);
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        try {
+          final stat = await entity.stat();
+          files++;
+          bytes += stat.size;
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return (files: files, bytes: bytes);
+  }
+
+  /// 清空所有封面磁盘缓存（不影响已下载图书）。
+  Future<int> clear() async {
+    final dir = _dir;
+    if (dir == null) return 0;
+    var freed = 0;
+    try {
+      if (!await dir.exists()) return 0;
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        try {
+          final size = await entity.length();
+          await entity.delete();
+          freed += size;
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return freed;
+  }
 }

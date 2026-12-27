@@ -658,6 +658,17 @@ class _SearchPageState extends State<SearchPage> {
                       ),
                     ),
                   ),
+                  if (widget.controller.hasActiveSearchFilters) ...[
+                    const SizedBox(width: 6),
+                    ActionChip(
+                      avatar: const Icon(Icons.restart_alt_rounded, size: 16),
+                      label: const Text('重置'),
+                      onPressed: () {
+                        setState(() => widget.controller.resetSearchFilters());
+                        if (input.text.trim().isNotEmpty) submit();
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1386,15 +1397,65 @@ class DownloadProgressBar extends StatelessWidget {
   }
 }
 
-class DownloadsScreen extends StatelessWidget {
+enum _DownloadFilter { all, active, completed }
+
+class DownloadsScreen extends StatefulWidget {
   final ReaderController controller;
   const DownloadsScreen({super.key, required this.controller});
   @override
+  State<DownloadsScreen> createState() => _DownloadsScreenState();
+}
+
+class _DownloadsScreenState extends State<DownloadsScreen> {
+  _DownloadFilter _filter = _DownloadFilter.all;
+
+  List<DownloadRecord> _filtered(List<DownloadRecord> items) => switch (_filter) {
+    _DownloadFilter.all => items,
+    _DownloadFilter.active => items.where((d) => !d.complete).toList(),
+    _DownloadFilter.completed => items.where((d) => d.complete).toList(),
+  };
+
+  Future<void> _confirmClearCompleted(BuildContext context) async {
+    final completedCount = widget.controller.downloads
+        .where((d) => d.complete)
+        .length;
+    if (completedCount == 0) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text('清空 $completedCount 条已完成记录？'),
+        content: const Text('仅清理下载任务列表中的记录，不会删除已保存到手机的电子书文件。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: const Text('清空记录'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && context.mounted) {
+      await guarded(context, () async {
+        final cleared = await widget.controller.clearCompletedDownloads();
+        if (cleared > 0) widget.controller.say('已清空 $cleared 条已完成记录');
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) => AnimatedBuilder(
-    animation: controller,
+    animation: widget.controller,
     builder: (context, _) {
+      final controller = widget.controller;
       final selecting = controller.selectingDownloads;
-      final list = controller.downloads.isEmpty
+      final all = controller.downloads;
+      final activeCount = all.where((d) => !d.complete).length;
+      final completedCount = all.length - activeCount;
+      final visible = _filtered(all);
+      final list = all.isEmpty
           ? ListView(
               children: [
                 const SizedBox(height: 80),
@@ -1407,12 +1468,25 @@ class DownloadsScreen extends StatelessWidget {
                 ),
               ],
             )
+          : visible.isEmpty
+          ? ListView(
+              children: [
+                const SizedBox(height: 80),
+                EmptyState(
+                  icon: Icons.filter_list_off_rounded,
+                  title: _filter == _DownloadFilter.active
+                      ? '暂无进行中的任务'
+                      : '暂无已完成记录',
+                  message: '切换上方筛选标签即可查看全部下载任务。',
+                ),
+              ],
+            )
           : ListView.separated(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
-              itemCount: controller.downloads.length,
+              itemCount: visible.length,
               separatorBuilder: (_, __) => const SizedBox(height: 6),
               itemBuilder: (context, index) {
-                final item = controller.downloads[index];
+                final item = visible[index];
                 return DownloadTile(
                   item: item,
                   controller: controller,
@@ -1452,6 +1526,51 @@ class DownloadsScreen extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            )
+          else if (all.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: Text('全部 (${all.length})'),
+                            selected: _filter == _DownloadFilter.all,
+                            onSelected: (_) =>
+                                setState(() => _filter = _DownloadFilter.all),
+                          ),
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            label: Text('进行中 ($activeCount)'),
+                            selected: _filter == _DownloadFilter.active,
+                            onSelected: (_) => setState(
+                              () => _filter = _DownloadFilter.active,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            label: Text('已完成 ($completedCount)'),
+                            selected: _filter == _DownloadFilter.completed,
+                            onSelected: (_) => setState(
+                              () => _filter = _DownloadFilter.completed,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (completedCount > 0)
+                    TextButton.icon(
+                      onPressed: () => _confirmClearCompleted(context),
+                      icon: const Icon(Icons.cleaning_services_outlined, size: 16),
+                      label: const Text('清空已完成'),
+                    ),
+                ],
               ),
             ),
           Expanded(
@@ -3220,8 +3339,44 @@ class ProfileScreen extends StatelessWidget {
                                 : quota(c.profileData!),
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
+                          if (c.profileData != null)
+                            Builder(
+                              builder: (context) {
+                                final used = intValue(
+                                  c.profileData!['downloads_today'] ??
+                                      c.profileData!['dailyDownloadsCount'],
+                                );
+                                final limit = intValue(
+                                  c.profileData!['downloads_limit'] ??
+                                      c.profileData!['dailyDownloadLimit'],
+                                );
+                                if (limit <= 0) return const SizedBox.shrink();
+                                final ratio = (used / limit).clamp(0.0, 1.0);
+                                final colors = Theme.of(context).colorScheme;
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: ratio,
+                                      minHeight: 5,
+                                      backgroundColor:
+                                          colors.surfaceContainerHighest,
+                                      color: ratio >= 1.0
+                                          ? colors.error
+                                          : colors.primary,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '刷新额度',
+                      onPressed: () => guarded(context, c.loadProfile),
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
                     ),
                     IconButton(
                       tooltip: '退出登录',
@@ -3251,23 +3406,43 @@ class ProfileScreen extends StatelessWidget {
                     ),
                   ],
                 )
-              : Row(
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CircleAvatar(
-                      radius: 25,
-                      backgroundColor: Theme.of(context)
-                          .colorScheme
-                          .primaryContainer,
-                      child: Icon(
-                        Icons.person_outline_rounded,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 25,
+                          backgroundColor: Theme.of(context)
+                              .colorScheme
+                              .primaryContainer,
+                          child: Icon(
+                            Icons.person_outline_rounded,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        const Expanded(child: Text('登录后可下载图书、同步云端收藏与历史')),
+                      ],
                     ),
-                    const SizedBox(width: 14),
-                    const Expanded(child: Text('登录后可下载图书、同步云端收藏与历史')),
-                    FilledButton(
-                      onPressed: () => showLogin(context, c),
-                      child: const Text('登录'),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: () => showLogin(context, c),
+                            child: const Text('登录'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () =>
+                                showLogin(context, c, initialRegister: true),
+                            child: const Text('应用内注册'),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -3365,6 +3540,8 @@ class ProfileScreen extends StatelessWidget {
                 onTap: () => showRoutes(context, c),
               ),
               const Divider(),
+              _CacheClearTile(controller: c),
+              const Divider(),
               ListTile(
                 minTileHeight: 56,
                 dense: false,
@@ -3421,6 +3598,84 @@ class ProfileScreen extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CacheClearTile extends StatefulWidget {
+  final ReaderController controller;
+  const _CacheClearTile({required this.controller});
+  @override
+  State<_CacheClearTile> createState() => _CacheClearTileState();
+}
+
+class _CacheClearTileState extends State<_CacheClearTile> {
+  ({int files, int bytes})? _stats;
+  bool _clearing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    final s = await widget.controller.cacheStats();
+    if (mounted) setState(() => _stats = s);
+  }
+
+  Future<void> _confirmAndClear() async {
+    if (_clearing) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('清理应用缓存？'),
+        content: const Text('将清理封面图片缓存与首页列表缓存，不会删除已下载的电子书或退出当前账号。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: const Text('立即清理'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearing = true);
+    try {
+      final freed = await widget.controller.clearCaches();
+      await _refresh();
+      widget.controller.say(
+        freed > 0 ? '已清理缓存，释放 ${fileSize(freed)}' : '缓存已是干净状态',
+      );
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _stats;
+    final subtitle = _clearing
+        ? '正在清理…'
+        : s == null
+        ? '统计中…'
+        : s.bytes == 0
+        ? '暂无缓存占用'
+        : '封面与首页缓存 ${fileSize(s.bytes)}（${s.files} 个文件）';
+    return ListTile(
+      dense: false,
+      minTileHeight: 56,
+      minVerticalPadding: 2,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      leading: const Icon(Icons.cleaning_services_outlined),
+      title: const Text('清理缓存'),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: _clearing ? null : _confirmAndClear,
     );
   }
 }
@@ -3633,11 +3888,26 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
   bool loading = true;
   bool _previewLoading = false;
   String error = '';
+  List<Book> _formats = const [];
+  List<Book> _similar = const [];
+  int _loadToken = 0;
+
   @override
   void initState() {
     super.initState();
     book = widget.initial;
     unawaited(load());
+  }
+
+  Future<void> _switchEdition(Book next) async {
+    setState(() {
+      book = next;
+      loading = true;
+      error = '';
+      _formats = const [];
+      _similar = const [];
+    });
+    await load(target: next);
   }
 
   /// 调用 Z-Library 官方在线阅读器试读（不经过下载通道，不扣每日下载额度）。
@@ -3683,23 +3953,45 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
     }
   }
 
-  Future<void> load() async {
+  Future<void> load({Book? target}) async {
+    final seed = target ?? book;
+    final token = ++_loadToken;
+    // 并行拉取其他格式版本与相似推荐（弱网失败静默忽略，不影响主详情）。
+    if (seed.downloadable) {
+      unawaited(() async {
+        try {
+          final results = await Future.wait([
+            widget.controller
+                .bookFormats(seed)
+                .catchError((_) => const <Book>[]),
+            widget.controller
+                .similarBooks(seed)
+                .catchError((_) => const <Book>[]),
+          ]);
+          if (!mounted || token != _loadToken) return;
+          setState(() {
+            _formats = results[0];
+            _similar = results[1];
+          });
+        } catch (_) {}
+      }());
+    }
     try {
-      final detailed = await widget.controller.details(widget.initial);
-      if (!mounted) return;
+      final detailed = await widget.controller.details(seed);
+      if (!mounted || token != _loadToken) return;
       setState(() => book = detailed);
       // 详情接口已用 book.hash 拉过一次 HTML；只有内部因 hash 不匹配换了版本时，
       // 才补查一次原始搜索结果的 hash，避免对同一个 hash 重复发请求。
       if (book.commentCount == 0 &&
-          widget.initial.hash.isNotEmpty &&
-          widget.initial.hash != book.hash) {
+          seed.hash.isNotEmpty &&
+          seed.hash != book.hash) {
         try {
           final probe = Book.fromJson({
             ...book.toJson(),
-            'hash': widget.initial.hash,
+            'hash': seed.hash,
           });
           final c = await widget.controller.bookComments(probe);
-          if (c.total > 0 && mounted) {
+          if (c.total > 0 && mounted && token == _loadToken) {
             book = Book.fromJson({
               ...book.toJson(),
               'commentCount': c.total,
@@ -3708,9 +4000,9 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
         } catch (_) {}
       }
     } catch (e) {
-      error = '$e';
+      if (token == _loadToken) error = '$e';
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && token == _loadToken) setState(() => loading = false);
     }
   }
 
@@ -4086,8 +4378,8 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
                     actions.first,
                     for (var i = 1; i < actions.length; i++) ...[
                       const SizedBox(width: 8),
-                      // 第二个是「加入书单」，保持小圆按钮，不占满剩余宽度。
-                      if (i == 1)
+                      // 图标按钮（加入书单、重新下载）保持紧凑尺寸，避免挤压文字按钮。
+                      if (actions[i] is IconButton)
                         actions[i]
                       else
                         Expanded(
@@ -4101,6 +4393,32 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
             const SizedBox(height: 16),
             if (loading) const LinearProgressIndicator(),
             if (error.isNotEmpty) ErrorPanel(message: error, onRetry: load),
+            if (_formats.isNotEmpty) ...[
+              Text('其他格式版本', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final alt in _formats)
+                    ActionChip(
+                      avatar: const Icon(Icons.swap_horiz_rounded, size: 16),
+                      label: Text(
+                        [
+                          if (alt.extension.isNotEmpty)
+                            alt.extension.toUpperCase()
+                          else
+                            '其他版本',
+                          if (alt.size.isNotEmpty) alt.size,
+                          if (alt.year.isNotEmpty) alt.year,
+                        ].join(' · '),
+                      ),
+                      onPressed: () => _switchEdition(alt),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+            ],
             if (book.description.isNotEmpty) ...[
               Text('内容简介', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 8),
@@ -4115,6 +4433,44 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
               if (book.publisher.isNotEmpty) InfoRow('出版社', book.publisher),
               if (book.isbn.isNotEmpty) InfoRow('ISBN', book.isbn),
               if (book.language.isNotEmpty) InfoRow('语言', book.language),
+            ],
+            if (_similar.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              Text('相似图书', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 186,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _similar.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 10),
+                  itemBuilder: (context, index) {
+                    final item = _similar[index];
+                    return SizedBox(
+                      width: 96,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () =>
+                            showBookDetails(context, widget.controller, item),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            BookCover(item, width: 96, height: 134),
+                            const SizedBox(height: 6),
+                            Text(
+                              item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(height: 1.2),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
             ],
           ],
         ),

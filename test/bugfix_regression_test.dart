@@ -102,12 +102,12 @@ class _ControllableApi extends LibraryApi {
   }
 
   @override
-  Future<Book> details(String origin, Session session, Book book) async => book;
+  Future<Book> details(String origin, Session? session, Book book) async => book;
 
   @override
   Future<({int total, List<Map<String, dynamic>> items})> bookComments(
     String origin,
-    Session session,
+    Session? session,
     Book book,
   ) async {
     commentCalls++;

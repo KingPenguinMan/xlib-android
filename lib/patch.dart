@@ -1,4 +1,6 @@
+import 'dart:async' show Completer, unawaited;
 import 'dart:convert' show jsonDecode, utf8;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 
@@ -6,9 +8,13 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import 'fonts.dart';
 import 'native.dart';
+import 'update.dart' show expandGithubRawMirrors;
 
-/// 补丁清单地址：Gitee 仓库 master 的 patches/manifest.json，GitHub 镜像兜底。
+/// 补丁清单地址：3 路国内友好的 jsDelivr 节点 + GitHub raw + Gitee 并发竞速。
 const patchManifestUrls = <String>[
+  'https://fastly.jsdelivr.net/gh/KingPenguinMan/xlib-android@main/patches/manifest.json',
+  'https://gcore.jsdelivr.net/gh/KingPenguinMan/xlib-android@main/patches/manifest.json',
+  'https://cdn.jsdelivr.net/gh/KingPenguinMan/xlib-android@main/patches/manifest.json',
   'https://raw.githubusercontent.com/KingPenguinMan/xlib-android/main/patches/manifest.json',
   'https://gitee.com/Gjbone/zlib-android/raw/master/patches/manifest.json',
 ];
@@ -87,60 +93,90 @@ bool isPatchInstalled(AppPatch patch, Map<String, String> installed) {
   return body != null && sha256Hex(body) == patch.sha256;
 }
 
-/// 拉取补丁清单。全部地址失败时返回 null（区分“没有补丁”和“取不到清单”）。
-Future<List<AppPatch>?> fetchPatchManifest() async {
-  for (final url in patchManifestUrls) {
-    final body = await _httpGetText(url);
-    if (body == null) continue;
-    try {
-      final data = jsonDecode(body);
-      if (data is! Map) continue;
-      final raw = data['patches'];
-      if (raw is! List) continue;
-      final list = <AppPatch>[];
-      for (final item in raw.whereType<Map>()) {
-        final patch = AppPatch.fromJson(Map<String, dynamic>.from(item));
-        if (patch.id.isEmpty || patch.title.isEmpty || patch.url.isEmpty) {
-          continue;
-        }
-        list.add(patch);
-      }
-      return list;
-    } catch (_) {
-      continue;
-    }
-  }
-  return null;
-}
-
-/// 下载补丁原文；失败返回 null。
-Future<String?> fetchPatchBody(String url) => _httpGetText(url);
-
-/// 单个 URL 的 HTTP GET（返回文本，失败返回 null）。
-/// TLS 握手在部分网络下会瞬时失败，所以外层再做重试。
-Future<String?> _httpGetText(String url) async {
-  for (var attempt = 0; attempt < 3; attempt++) {
-    final result = await _httpGetTextOnce(url);
-    if (result != null) return result;
-    if (attempt < 2) {
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-    }
-  }
-  return null;
-}
-
-Future<String?> _httpGetTextOnce(String url) async {
-  // 用系统网络栈（HttpURLConnection）下载，规避 Dart HttpClient 对部分站点的 TLS 握手问题。
-  final uri = Uri.tryParse(url);
-  if (uri == null || uri.scheme != 'https') return null;
+List<AppPatch>? _parsePatchManifest(String body) {
   try {
-    final bytes = await NativeBridge().httpGetBytes(url);
-    if (bytes == null || bytes.isEmpty) return null;
-    return utf8.decode(bytes);
-  } catch (e) {
-    debugPrint('[patch] http get fail $url: $e');
+    final data = jsonDecode(body);
+    if (data is! Map) return null;
+    final raw = data['patches'];
+    if (raw is! List) return null;
+    final list = <AppPatch>[];
+    for (final item in raw.whereType<Map>()) {
+      final patch = AppPatch.fromJson(Map<String, dynamic>.from(item));
+      if (patch.id.isEmpty || patch.title.isEmpty || patch.url.isEmpty) {
+        continue;
+      }
+      list.add(patch);
+    }
+    return list;
+  } catch (_) {
     return null;
   }
+}
+
+/// 并发竞速拉取补丁清单，首个返回合法 JSON 的节点胜出；全部失败时返回 null。
+Future<List<AppPatch>?> fetchPatchManifest({
+  Future<Uint8List?> Function(String url)? httpGetBytes,
+  List<String> urls = patchManifestUrls,
+}) async {
+  final getBytes = httpGetBytes ?? (url) => NativeBridge().httpGetBytes(url);
+  return _raceTextFetch<List<AppPatch>>(urls, _parsePatchManifest, getBytes);
+}
+
+/// 下载补丁原文；若是 GitHub raw 地址会自动扩展 jsDelivr 镜像并发竞速，失败返回 null。
+Future<String?> fetchPatchBody(
+  String url, {
+  Future<Uint8List?> Function(String url)? httpGetBytes,
+}) async {
+  final getBytes = httpGetBytes ?? (url) => NativeBridge().httpGetBytes(url);
+  final candidates = expandGithubRawMirrors(url);
+  for (var attempt = 0; attempt < 2; attempt++) {
+    final result = await _raceTextFetch<String>(
+      candidates,
+      (body) => body.isEmpty ? null : body,
+      getBytes,
+    );
+    if (result != null) return result;
+    if (attempt == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+    }
+  }
+  return null;
+}
+
+Future<T?> _raceTextFetch<T>(
+  List<String> urls,
+  T? Function(String body) parser,
+  Future<Uint8List?> Function(String url) getBytes,
+) async {
+  final valid = [
+    for (final url in urls)
+      if (Uri.tryParse(url)?.scheme == 'https') url,
+  ];
+  if (valid.isEmpty) return null;
+  final winner = Completer<T?>();
+  var remaining = valid.length;
+  for (final url in valid) {
+    unawaited(() async {
+      try {
+        final bytes = await getBytes(url);
+        if (bytes != null && bytes.isNotEmpty) {
+          final parsed = parser(utf8.decode(bytes));
+          if (parsed != null && !winner.isCompleted) {
+            winner.complete(parsed);
+            return;
+          }
+        }
+      } catch (e) {
+        debugPrint('[patch] http get fail $url: $e');
+      } finally {
+        remaining--;
+        if (remaining == 0 && !winner.isCompleted) {
+          winner.complete(null);
+        }
+      }
+    }());
+  }
+  return winner.future;
 }
 
 /// 一条配色预设（由 theme 补丁下发）。

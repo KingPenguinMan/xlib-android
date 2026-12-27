@@ -4093,7 +4093,11 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
         } catch (_) {}
       }
     } catch (e) {
-      if (token == _loadToken) error = '$e';
+      // 未登录逛书时如果线路不支持匿名拉详情，保留已有卡片信息平滑展示，不弹出报错条。
+      if (token == _loadToken &&
+          (widget.controller.loggedIn || seed.title.trim().isEmpty)) {
+        error = '$e';
+      }
     } finally {
       if (mounted && token == _loadToken) setState(() => loading = false);
     }
@@ -6905,8 +6909,20 @@ Future<bool> installReleaseUpdate(
     }
     return false;
   }
-  // 后台下载：进度条全局显示，不阻塞界面。
-  await c.startUpdateDownload(url, version: release.version);
+  // 尽量获取官方 SHA-256 用于下载后完整性校验（超时不阻塞下载）。
+  String? expectedSha256;
+  try {
+    expectedSha256 = await fetchExpectedApkSha256(
+      release,
+      abis,
+    ).timeout(const Duration(seconds: 4));
+  } catch (_) {}
+  // 后台下载：进度条全局显示，不阻塞界面，支持断点续传。
+  await c.startUpdateDownload(
+    url,
+    version: release.version,
+    expectedSha256: expectedSha256,
+  );
   return true;
 }
 

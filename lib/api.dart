@@ -805,7 +805,7 @@ class LibraryApi {
     return _resolveCovers(BookPage(rawList, 1, 1), origin).books;
   }
 
-  Future<Book> details(String origin, Session session, Book book) async {
+  Future<Book> details(String origin, Session? session, Book book) async {
     if (!book.downloadable) throw const ApiException('此记录缺少图书标识，请重新搜索书名');
     try {
       return await _fetchDetails(origin, session, book);
@@ -820,7 +820,7 @@ class LibraryApi {
     }
   }
 
-  Future<Book> _fetchDetails(String origin, Session session, Book book) async {
+  Future<Book> _fetchDetails(String origin, Session? session, Book book) async {
     try {
       // 主路径：EAPI 详情。
       final r = await transport.request(
@@ -841,8 +841,11 @@ class LibraryApi {
       final enriched = await _enrichFromHtml(origin, session, resolved);
       return enriched;
     } on ApiException catch (error) {
-      // 降级：EAPI 被封 / hash 不被认时，读网页详情页。
-      if (!_isApiBlocked(error.message)) rethrow;
+      // 降级：EAPI 被封 / hash 不被认 / 匿名模式部分镜像要求登录态时，改读网页详情页。
+      final fallbackHtml =
+          _isApiBlocked(error.message) ||
+          (session == null && !error.retryable && !_isInvalidHash(error));
+      if (!fallbackHtml) rethrow;
       return _fetchDetailsViaHtml(origin, session, book);
     }
   }
@@ -874,7 +877,7 @@ class LibraryApi {
 
   Future<Book> _enrichFromHtml(
     String origin,
-    Session session,
+    Session? session,
     Book book,
   ) async {
     try {
@@ -929,7 +932,7 @@ class LibraryApi {
   /// 网页详情页 `/book/<hash>`，解析里面的书卡片。
   Future<Book> _fetchDetailsViaHtml(
     String origin,
-    Session session,
+    Session? session,
     Book book,
   ) async {
     final r = await transport.request(
@@ -1029,7 +1032,7 @@ class LibraryApi {
       error.message.toLowerCase().contains('invalid hash');
 
   /// 用书名搜索，按 id 优先匹配回一本带正确 hash 的书。
-  Future<Book?> _resolveBook(String origin, Session session, Book book) async {
+  Future<Book?> _resolveBook(String origin, Session? session, Book book) async {
     // 优先走网页搜索：EAPI 被全线封禁，网页版结果里带 downloadPath 和正确
     // 的网页 hash，能让下载/详情兜底都拿到有效数据。
     try {
@@ -1086,7 +1089,7 @@ class LibraryApi {
   /// 因此列表可能少于总数，界面需提示去看全部。
   Future<({int total, List<Map<String, dynamic>> items})> bookComments(
     String origin,
-    Session session,
+    Session? session,
     Book book,
   ) async {
     try {
@@ -1134,7 +1137,7 @@ class LibraryApi {
   /// 作者页：`/author/<urlencoded 作者名>`，解析页面里的书籍卡片。
   Future<List<Book>> authorBooks(
     String origin,
-    Session session,
+    Session? session,
     String authorProfile,
   ) async {
     final path = authorProfile.startsWith('/')

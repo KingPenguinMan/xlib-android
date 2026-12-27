@@ -142,7 +142,7 @@ class _R7Api extends LibraryApi {
   ) async => const {};
 
   @override
-  Future<Book> details(String origin, Session session, Book book) async =>
+  Future<Book> details(String origin, Session? session, Book book) async =>
       Book(
         id: book.id,
         hash: book.hash,

@@ -35,9 +35,10 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter test --no-pub
 
-      - name: Resolve version and build split release APKs
+      - name: Resolve version and build standard & e-ink split release APKs
         id: build
         run: |
+          set -euo pipefail
           VERSION=$(python3 -c "import re; print(re.search(r'(?m)^version:\s*(\d+\.\d+\.\d+)\+', open('pubspec.yaml').read()).group(1))")
           TAG="${{ inputs.tag || github.ref_name }}"
           if [[ "$TAG" != v* ]]; then
@@ -45,10 +46,28 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          mkdir -p build/private-symbols
+
+          UNSIGNED_DIR="$RUNNER_TEMP/unsigned-apks"
+          mkdir -p "$UNSIGNED_DIR" build/private-symbols/standard build/private-symbols/kindle
+
+          # 1. 标准彩色版（xlib-android）
           flutter build apk --release --split-per-abi --obfuscate --no-pub \
             --extra-gen-snapshot-options=--strip \
-            --split-debug-info=build/private-symbols
+            --split-debug-info=build/private-symbols/standard
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            cp "build/app/outputs/flutter-apk/app-${ABI}-release.apk" \
+              "$UNSIGNED_DIR/xlib-android-v${VERSION}-${ABI}.apk"
+          done
+
+          # 2. 墨水屏版（xlib-kindle，--dart-define=EINK=true）
+          flutter build apk --release --split-per-abi --obfuscate --no-pub \
+            --dart-define=EINK=true \
+            --extra-gen-snapshot-options=--strip \
+            --split-debug-info=build/private-symbols/kindle
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            cp "build/app/outputs/flutter-apk/app-${ABI}-release.apk" \
+              "$UNSIGNED_DIR/xlib-kindle-v${VERSION}-${ABI}.apk"
+          done
 
       - name: Sign APKs with shared v3 rotation keystore
         env:
@@ -67,6 +86,7 @@ jobs:
           done
 
           SIGN_DIR="$RUNNER_TEMP/z-lib-sign"
+          UNSIGNED_DIR="$RUNNER_TEMP/unsigned-apks"
           OUT_DIR="$RUNNER_TEMP/release-out"
           mkdir -p "$SIGN_DIR" "$OUT_DIR"
           chmod 700 "$SIGN_DIR"
@@ -83,27 +103,29 @@ jobs:
             exit 1
           fi
 
-          for ABI in arm64-v8a armeabi-v7a x86_64; do
-            IN_APK="build/app/outputs/flutter-apk/app-${ABI}-release.apk"
-            OUT_APK="$OUT_DIR/z-lib-android-v${VERSION}-${ABI}.apk"
-            "$APKSIGNER" sign \
-              --out "$OUT_APK" \
-              --v4-signing-enabled false \
-              --rotation-min-sdk-version 28 \
-              --lineage "$SIGN_DIR/lineage.bin" \
-              --ks "$SIGN_DIR/legacy.keystore" --ks-pass pass:android \
-              --next-signer \
-              --ks "$SIGN_DIR/stable.p12" --ks-pass "file:$SIGN_DIR/keystore.pass" \
-              "$IN_APK"
-            "$APKSIGNER" verify --print-certs "$OUT_APK"
+          for FLAVOR in xlib-android xlib-kindle; do
+            for ABI in arm64-v8a armeabi-v7a x86_64; do
+              IN_APK="$UNSIGNED_DIR/${FLAVOR}-v${VERSION}-${ABI}.apk"
+              OUT_APK="$OUT_DIR/${FLAVOR}-v${VERSION}-${ABI}.apk"
+              "$APKSIGNER" sign \
+                --out "$OUT_APK" \
+                --v4-signing-enabled false \
+                --rotation-min-sdk-version 28 \
+                --lineage "$SIGN_DIR/lineage.bin" \
+                --ks "$SIGN_DIR/legacy.keystore" --ks-pass pass:android \
+                --next-signer \
+                --ks "$SIGN_DIR/stable.p12" --ks-pass "file:$SIGN_DIR/keystore.pass" \
+                "$IN_APK"
+              "$APKSIGNER" verify --print-certs "$OUT_APK"
+            done
           done
 
-          (cd "$OUT_DIR" && sha256sum z-lib-android-v${VERSION}-*.apk > SHA256SUMS.txt)
+          (cd "$OUT_DIR" && sha256sum xlib-android-v${VERSION}-*.apk xlib-kindle-v${VERSION}-*.apk > SHA256SUMS.txt)
           cat "$OUT_DIR/SHA256SUMS.txt"
 
       - name: Clean temporary signing material
         if: always()
-        run: rm -rf "$RUNNER_TEMP/z-lib-sign"
+        run: rm -rf "$RUNNER_TEMP/z-lib-sign" "$RUNNER_TEMP/unsigned-apks"
 
       - name: Publish GitHub Release
         env:

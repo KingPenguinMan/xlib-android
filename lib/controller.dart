@@ -1100,8 +1100,9 @@ class ReaderController extends ChangeNotifier {
 
   /// 收藏 / 取消收藏。先乐观更新本地，再同步到 zlib 云端收藏，
   /// 这样同一账号在其他设备登录也能看到。云端失败会回滚本地并抛错。
-  Future<List<Book>> authorBooks(String authorProfile) =>
-      read((o, ss) => api.authorBooks(o, ss, authorProfile));
+  Future<List<Book>> authorBooks(String authorProfile) => loggedIn
+      ? read((o, ss) => api.authorBooks(o, ss, authorProfile))
+      : readAnon((o) => api.authorBooks(o, null, authorProfile));
 
   Future<List<Book>> similarBooks(Book book) => loggedIn
       ? read((o, s) => api.similarBooks(o, s, book))
@@ -1113,7 +1114,9 @@ class ReaderController extends ChangeNotifier {
 
   Future<({int total, List<Map<String, dynamic>> items})> bookComments(
     Book book,
-  ) => read((o, ss) => api.bookComments(o, ss, book));
+  ) => loggedIn
+      ? read((o, ss) => api.bookComments(o, ss, book))
+      : readAnon((o) => api.bookComments(o, null, book));
 
   /// 给书籍评分（推荐 +1 / 不推荐 -1）。
   Future<void> voteBook(Book book, int score) async {
@@ -1339,11 +1342,15 @@ class ReaderController extends ChangeNotifier {
     return null;
   }
 
-  /// 后台下载并安装更新：进度通过 [updateProgress] 上报，可暂停 / 取消。
+  /// 后台下载并安装更新：支持 HTTP Range 断点续传与 SHA-256 完整性校验，可暂停 / 继续 / 取消。
   StreamSubscription<List<int>>? _updateSub;
   IOSink? _updateSink;
   HttpClient? _updateClient;
   File? _updateFile;
+  String? _updateUrl;
+  String? _updateVersion;
+  String? _updateExpectedSha256;
+  int _updateToken = 0;
   bool updatePaused = false;
   String? downloadedApkPath;
   String? downloadedApkVersion;
@@ -1356,9 +1363,12 @@ class ReaderController extends ChangeNotifier {
     _updateSub = null;
     _updateSink = null;
     _updateClient = null;
-    _updateFile = null;
+    if (deletePartial) _updateFile = null;
     try {
       await sub?.cancel();
+    } catch (_) {}
+    try {
+      await sink?.flush();
     } catch (_) {}
     try {
       await sink?.close();
@@ -1373,49 +1383,162 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  Future<void> startUpdateDownload(String url, {String? version}) async {
+  Future<void> startUpdateDownload(
+    String url, {
+    String? version,
+    String? expectedSha256,
+  }) async {
     if (updateDownloading) {
-      say('正在下载更新，请看下方的进度条');
+      if (updatePaused) {
+        resumeUpdate();
+      } else {
+        say('正在下载更新，请看下方的进度条');
+      }
       return;
     }
-    // 已经下载过这个版本，直接安装，不重复下载。
+    final normalizedSha = (expectedSha256 ?? '').trim().toLowerCase();
+    // 已经下载过这个版本，校验通过（或无校验值）则直接安装，不重复下载。
     if (version != null &&
         downloadedApkVersion == version &&
-        downloadedApkPath != null &&
-        File(downloadedApkPath!).existsSync()) {
-      say('安装包已就绪，正在打开安装界面');
-      final ok = await native.installApk(downloadedApkPath!);
-      if (!ok) say('请在系统设置里允许本应用安装，然后重新点「立即安装」（无需重新下载）');
-      return;
+        downloadedApkPath != null) {
+      final existingApk = File(downloadedApkPath!);
+      if (existingApk.existsSync()) {
+        var intact = true;
+        if (normalizedSha.isNotEmpty) {
+          try {
+            final actual = await computeFileSha256(existingApk);
+            intact = actual == normalizedSha;
+          } catch (_) {
+            intact = false;
+          }
+        }
+        if (intact) {
+          say('安装包已就绪，正在打开安装界面');
+          final ok = await native.installApk(downloadedApkPath!);
+          if (!ok) say('请在系统设置里允许本应用安装，然后重新点「立即安装」（无需重新下载）');
+          return;
+        }
+        try {
+          await existingApk.delete();
+        } catch (_) {}
+      }
     }
     downloadedApkPath = null;
     downloadedApkVersion = null;
+    _updateUrl = url;
+    _updateVersion = version;
+    _updateExpectedSha256 = normalizedSha.isEmpty ? null : normalizedSha;
     updateDownloading = true;
     updatePaused = false;
     updateProgress = 0;
     changed();
+    await _runUpdateDownload(
+      url: url,
+      version: version,
+      expectedSha256: _updateExpectedSha256,
+      allowResetOn416: true,
+    );
+  }
+
+  Future<void> _runUpdateDownload({
+    required String url,
+    required String? version,
+    required String? expectedSha256,
+    required bool allowResetOn416,
+  }) async {
+    final token = ++_updateToken;
     try {
       final dir = await native.updateDir();
       if (dir.isEmpty) throw Exception('无法获取下载目录');
+      final baseDir = dir.replaceAll('\\', '/');
+      final slug = (version ?? 'latest')
+          .replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
+      final finalFile = File('$baseDir/update-$slug.apk');
+      final partFile = File('$baseDir/update-$slug.apk.part');
+      _updateFile = partFile;
+
+      // 清理其他版本的遗留临时分片，避免占用存储。
+      try {
+        final parent = Directory(baseDir);
+        if (await parent.exists()) {
+          await for (final entity in parent.list()) {
+            if (entity is File &&
+                entity.path.endsWith('.apk.part') &&
+                entity.path != partFile.path) {
+              try {
+                await entity.delete();
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+
+      var existingBytes = 0;
+      if (await partFile.exists()) {
+        existingBytes = await partFile.length();
+      }
+
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 15);
       _updateClient = client;
       final request = await client.getUrl(Uri.parse(url));
       request.headers.set(HttpHeaders.userAgentHeader, 'z-lib-android');
+      if (existingBytes > 0) {
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
+      }
       final response = await request.close();
-      if (response.statusCode != 200) {
+      if (token != _updateToken) {
+        client.close(force: true);
+        return;
+      }
+
+      if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
+          existingBytes > 0 &&
+          allowResetOn416) {
+        await _cleanupUpdateResources(deletePartial: true);
+        await _runUpdateDownload(
+          url: url,
+          version: version,
+          expectedSha256: expectedSha256,
+          allowResetOn416: false,
+        );
+        return;
+      }
+
+      final isPartial = response.statusCode == HttpStatus.partialContent;
+      if (response.statusCode != HttpStatus.ok && !isPartial) {
         await _cleanupUpdateResources();
         throw Exception('下载失败（HTTP ${response.statusCode}）');
       }
-      final total = response.contentLength;
-      final file = File('${dir.replaceAll('\\', '/')}/update.apk');
-      final sink = file.openWrite();
-      _updateFile = file;
+
+      var received = isPartial ? existingBytes : 0;
+      var total = -1;
+      if (isPartial) {
+        final rangeHeader = response.headers.value(
+          HttpHeaders.contentRangeHeader,
+        );
+        total = parseContentRangeTotal(rangeHeader) ??
+            (response.contentLength > 0
+                ? existingBytes + response.contentLength
+                : -1);
+      } else {
+        total = response.contentLength;
+      }
+
+      if (total > 0 && received > 0) {
+        updateProgress = (received / total).clamp(0.0, 1.0);
+        changed();
+      }
+
+      final sink = partFile.openWrite(
+        mode: isPartial ? FileMode.append : FileMode.write,
+      );
       _updateSink = sink;
-      var received = 0;
-      var lastNotifiedProgress = 0.0;
+      var lastNotifiedProgress = updateProgress;
+
       _updateSub = response.listen(
         (chunk) {
+          if (token != _updateToken) return;
           sink.add(chunk);
           received += chunk.length;
           if (total > 0) {
@@ -1428,78 +1551,123 @@ class ReaderController extends ChangeNotifier {
           }
         },
         onDone: () async {
+          if (token != _updateToken) return;
           _updateSub = null;
           _updateSink = null;
           _updateClient = null;
-          _updateFile = null;
+          await sink.flush();
           await sink.close();
           client.close(force: true);
+
           if (total > 0 && received != total) {
-            try {
-              if (await file.exists()) await file.delete();
-            } catch (_) {}
+            // 保留已下载分片，方便用户再次点击直接断点续传。
             updateDownloading = false;
             updatePaused = false;
-            updateProgress = 0;
             changed();
-            say('更新下载不完整，请重试');
+            say('更新下载未完成，再次点击可断点续传');
             return;
           }
+
+          if (expectedSha256 != null && expectedSha256.isNotEmpty) {
+            final actualSha = await computeFileSha256(partFile);
+            if (token != _updateToken) return;
+            if (actualSha != expectedSha256.toLowerCase()) {
+              try {
+                if (await partFile.exists()) await partFile.delete();
+              } catch (_) {}
+              _updateFile = null;
+              updateDownloading = false;
+              updatePaused = false;
+              updateProgress = 0;
+              changed();
+              say('安装包校验未通过，文件可能已损坏，请重新下载');
+              return;
+            }
+          }
+
+          try {
+            if (await finalFile.exists()) await finalFile.delete();
+            await partFile.rename(finalFile.path);
+          } catch (_) {
+            // 某些文件系统不支持直接 rename 覆盖，退回 copy + delete。
+            await partFile.copy(finalFile.path);
+            try {
+              await partFile.delete();
+            } catch (_) {}
+          }
+          _updateFile = null;
           updateDownloading = false;
           updatePaused = false;
           updateProgress = 1;
           changed();
-          downloadedApkPath = file.path;
+          downloadedApkPath = finalFile.path;
           if (version != null) downloadedApkVersion = version;
           unawaited(persist());
           say('安装包已下载完成，正在打开安装界面');
-          final ok = await native.installApk(file.path);
+          final ok = await native.installApk(finalFile.path);
           if (!ok) {
             say('请在系统设置里允许本应用安装，然后重新点「立即安装」（无需重新下载）');
           }
         },
         onError: (Object error) async {
-          await _cleanupUpdateResources(deletePartial: true);
+          if (token != _updateToken) return;
+          await _cleanupUpdateResources(deletePartial: false);
           updateDownloading = false;
           updatePaused = false;
-          updateProgress = 0;
           changed();
-          say('更新下载失败：$error');
+          say('更新下载中断，再次点击可断点续传：$error');
         },
         cancelOnError: true,
       );
     } catch (error) {
-      await _cleanupUpdateResources(deletePartial: true);
+      if (token != _updateToken) return;
+      await _cleanupUpdateResources(deletePartial: false);
       updateDownloading = false;
       updatePaused = false;
-      updateProgress = 0;
       changed();
-      say('更新下载失败：$error');
+      say('更新下载中断，再次点击可断点续传：$error');
     }
   }
 
-  /// 暂停当前更新下载。
+  /// 暂停当前更新下载（关闭连接但保留已下载分片，继续时通过 HTTP Range 续传）。
   void pauseUpdate() {
     if (!updateDownloading || updatePaused) return;
-    _updateSub?.pause();
+    _updateToken++;
     updatePaused = true;
     changed();
+    unawaited(_cleanupUpdateResources(deletePartial: false));
   }
 
-  /// 继续被暂停的更新下载。
+  /// 继续被暂停的更新下载（从已保存的 `.part` 偏移继续拉取）。
   void resumeUpdate() {
     if (!updateDownloading || !updatePaused) return;
-    _updateSub?.resume();
+    final url = _updateUrl;
+    if (url == null || url.isEmpty) {
+      cancelUpdate();
+      return;
+    }
     updatePaused = false;
     changed();
+    unawaited(
+      _runUpdateDownload(
+        url: url,
+        version: _updateVersion,
+        expectedSha256: _updateExpectedSha256,
+        allowResetOn416: true,
+      ),
+    );
   }
 
-  /// 取消当前更新下载。
+  /// 取消当前更新下载并清理未完成分片。
   void cancelUpdate() {
     if (!updateDownloading) return;
+    _updateToken++;
     updateDownloading = false;
     updatePaused = false;
     updateProgress = 0;
+    _updateUrl = null;
+    _updateVersion = null;
+    _updateExpectedSha256 = null;
     changed();
     unawaited(_cleanupUpdateResources(deletePartial: true));
   }
@@ -2239,7 +2407,9 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  Future<Book> details(Book book) => read((o, s) => api.details(o, s, book));
+  Future<Book> details(Book book) => loggedIn
+      ? read((o, s) => api.details(o, s, book))
+      : readAnon((o) => api.details(o, null, book));
 
   Future<void> loadRecommendations({bool refresh = false}) async {
     // 未登录也能看「热门」：走匿名搜索，首页不再是空的。

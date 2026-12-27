@@ -182,6 +182,13 @@ class MainActivity : FlutterActivity() {
                 }
                 "openUrl" -> openUrl(call.arguments as? String ?: "", result)
                 "openWeread" -> openWeread(call.arguments as? String ?: "", result)
+                "saveImageToGallery" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val bytes = args?.get("bytes") as? ByteArray
+                    val fileName = (args?.get("fileName") as? String ?: "xlib_donate_qr.png").trim()
+                    saveImageToGallery(bytes, fileName, result)
+                }
+                "openWechatScan" -> openWechatScan(result)
                 "readWereadSession" -> result.success(readWereadSession())
                 "writeWereadSession" -> { writeWereadSession(call.arguments as? String ?: ""); result.success(null) }
                 "deleteWereadSession" -> { prefs.edit().remove("wereadSession").apply(); result.success(null) }
@@ -248,6 +255,82 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             result.success(false)
         }
+    }
+
+    // 保存图片到系统相册（Pictures/xlib），无需额外权限（Android 10+ 走 MediaStore）。
+    private fun saveImageToGallery(bytes: ByteArray?, fileName: String, result: MethodChannel.Result) {
+        if (bytes == null || bytes.isEmpty()) {
+            result.success(false)
+            return
+        }
+        executor.execute {
+            val ok = try {
+                val safeName = fileName.ifEmpty { "xlib_donate_qr.png" }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/xlib")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                        contentResolver.update(uri, done, null, null)
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "xlib"
+                    ).apply { mkdirs() }
+                    val out = File(dir, safeName)
+                    FileOutputStream(out).use { it.write(bytes) }
+                    android.media.MediaScannerConnection.scanFile(
+                        applicationContext,
+                        arrayOf(out.absolutePath),
+                        arrayOf("image/png"),
+                        null
+                    )
+                    true
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("saveImageToGallery", "fail: ${e.message}")
+                false
+            }
+            runOnUiThread { result.success(ok) }
+        }
+    }
+
+    // 直接唤起微信扫一扫；若系统/微信版本拦截快捷入口则退回打开微信主界面。
+    private fun openWechatScan(result: MethodChannel.Result) {
+        try {
+            val scanIntent = Intent().apply {
+                component = ComponentName("com.tencent.mm", "com.tencent.mm.ui.LauncherUI")
+                putExtra("LauncherUI.From.Scaner.Shortcut", true)
+                action = Intent.ACTION_VIEW
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(scanIntent)
+            result.success(true)
+            return
+        } catch (_: Exception) {
+            // 退回直接启动微信
+        }
+        try {
+            val launch = packageManager.getLaunchIntentForPackage("com.tencent.mm")
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(launch)
+                result.success(true)
+                return
+            }
+        } catch (_: Exception) {}
+        result.success(false)
     }
 
     private fun partDir(): File = File(cacheDir, "download_parts").apply { mkdirs() }

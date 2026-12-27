@@ -3662,13 +3662,21 @@ class SettingsPage extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.volunteer_activism_outlined),
                 title: const Text('捐赠'),
-                subtitle: const Text('赞赏开发者或前往 Z-Library 官方捐款'),
+                subtitle: const Text('请开发者喝杯咖啡或前往 Z-Library 官方捐款'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => TipPage(controller: c),
                   ),
                 ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.star_outline_rounded),
+                title: const Text('给项目点 Star'),
+                subtitle: const Text('在 GitHub 支持开源维护'),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                onTap: () =>
+                    guarded(context, () => c.native.openUrl(kGithubRepoUrl)),
               ),
               ListTile(
                 leading: const Icon(Icons.menu_book_outlined),

@@ -13,6 +13,7 @@ import 'proxy.dart';
 import 'widgets.dart';
 import 'screens.dart';
 import 'reading_invite.dart';
+import 'tip_page.dart';
 import 'weread/weread_controller.dart';
 import 'weread/weread_screens.dart';
 
@@ -949,12 +950,36 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   int _noticeId = 0;
+  bool _supportPromptShowing = false;
   ReaderController get c => widget.controller;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     c.addListener(_notice);
+  }
+
+  Future<void> _showSupportMilestone() async {
+    try {
+      await c.dismissSupportPrompt();
+      if (!mounted) return;
+      final action = await showModalBottomSheet<SupportMilestoneAction>(
+        context: context,
+        builder: (_) => SupportMilestoneSheet(
+          downloadedCount: c.completedDownloadsTotal,
+        ),
+      );
+      if (!mounted) return;
+      if (action == SupportMilestoneAction.star) {
+        await _open(kGithubRepoUrl);
+      } else if (action == SupportMilestoneAction.donate) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => TipPage(controller: c)),
+        );
+      }
+    } finally {
+      _supportPromptShowing = false;
+    }
   }
 
   void _notice() {
@@ -964,6 +989,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_wereadVisited) {
           setState(() => _wereadVisited = true);
+        }
+      });
+    }
+    if (c.pendingSupportPrompt && !_supportPromptShowing) {
+      _supportPromptShowing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_showSupportMilestone());
+        } else {
+          _supportPromptShowing = false;
         }
       });
     }

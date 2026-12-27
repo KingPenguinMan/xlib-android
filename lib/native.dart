@@ -152,6 +152,28 @@ class NativeBridge {
     }
   }
 
+  /// 将图片保存到系统相册（Pictures/xlib），返回是否成功。
+  Future<bool> saveImageToGallery(Uint8List bytes, String fileName) async {
+    try {
+      return await channel.invokeMethod<bool>('saveImageToGallery', {
+            'bytes': bytes,
+            'fileName': fileName,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 尝试直接唤起微信扫一扫（退回打开微信主界面），未安装微信时返回 false。
+  Future<bool> openWechatScan() async {
+    try {
+      return await channel.invokeMethod<bool>('openWechatScan') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 让用户挑一个本地书籍文件，原生侧会先复制到缓存目录再返回路径。
   Future<BookFile?> pickBookFile() => _pickFile('pickBookFile', 'book.bin');
 

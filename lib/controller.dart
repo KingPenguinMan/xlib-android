@@ -269,7 +269,11 @@ class ReaderController extends ChangeNotifier {
     return count;
   }
 
+  static const int supportPromptThreshold = 5;
   bool hideUpdatePrompt = false;
+  bool hideSupportPrompt = false;
+  int completedDownloadsTotal = 0;
+  bool pendingSupportPrompt = false;
   List<AppRelease> releases = [];
   bool releasesLoading = false;
 
@@ -535,6 +539,8 @@ class ReaderController extends ChangeNotifier {
       }
       hideGroupInvite = settings['hideGroupInvite'] == true;
       hideUpdatePrompt = settings['hideUpdatePrompt'] == true;
+      hideSupportPrompt = settings['hideSupportPrompt'] == true;
+      completedDownloadsTotal = intValue(settings['completedDownloadsTotal']);
       version = await native.appVersion();
       automatic = settings['automatic'] != false;
       theme = ThemeMode.values.firstWhere(
@@ -716,6 +722,8 @@ class ReaderController extends ChangeNotifier {
     'personalHostsUserId': session?.userId ?? '',
     'hideGroupInvite': hideGroupInvite,
     'hideUpdatePrompt': hideUpdatePrompt,
+    'hideSupportPrompt': hideSupportPrompt,
+    'completedDownloadsTotal': completedDownloadsTotal,
     'automatic': automatic,
     'origin': activeOrigin,
     'theme': theme.name,
@@ -3061,10 +3069,17 @@ class ReaderController extends ChangeNotifier {
           .map((d) => d.id)
           .toSet();
       downloads = await native.downloads();
-      if (downloads.any(
-        (d) => ready && d.complete && !completed.contains(d.id),
-      )) {
+      final newlyCompleted = downloads
+          .where((d) => ready && d.complete && !completed.contains(d.id))
+          .length;
+      if (newlyCompleted > 0) {
         refreshDownloadAccount();
+        completedDownloadsTotal += newlyCompleted;
+        if (!hideSupportPrompt &&
+            completedDownloadsTotal >= supportPromptThreshold) {
+          pendingSupportPrompt = true;
+        }
+        unawaited(persist());
       }
       downloads.sort((a, b) => b.created.compareTo(a.created));
       selectedDownloadIds.removeWhere(
@@ -3079,6 +3094,18 @@ class ReaderController extends ChangeNotifier {
         _downloadsRefreshPending = false;
         unawaited(refreshDownloads());
       }
+    }
+  }
+
+  /// 标记里程碑支持弹窗已展示，永久不再重复弹出。
+  Future<void> dismissSupportPrompt() async {
+    pendingSupportPrompt = false;
+    if (!hideSupportPrompt) {
+      hideSupportPrompt = true;
+      changed();
+      await persist();
+    } else {
+      changed();
     }
   }
 

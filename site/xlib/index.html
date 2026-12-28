@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>xlib — 免费开源的 Z-Library 安卓客户端</title>
-  <meta name="description" content="xlib 是一款永久免费、开源、无广告的 Z-Library 安卓阅读与找书客户端。支持多源动态线路无感切换、断点续传、在线试读、云端收藏同步，提供普通彩色版与墨水屏专版。">
+  <title>xlib — 免费开源的 Z-Library 第三方安卓客户端</title>
+  <meta name="description" content="xlib 是一款永久免费、开源、无广告的非官方 Z-Library 安卓第三方客户端（未经官方授权）。支持多源动态线路无感切换、断点续传、在线试读与云端收藏同步，提供普通彩色版与墨水屏专版。">
   <link rel="icon" href="./logo.png" type="image/png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -49,26 +49,21 @@
     <section class="hero" id="download">
       <div class="container hero-grid">
         <div>
-          <div class="hero-kicker">开源 · 免费 · 无广告 · Android</div>
+          <div class="hero-kicker">非官方第三方客户端 · 开源 · 免费 · 无广告</div>
           <h1>把好书带在身边。</h1>
           <p class="hero-lead">
-            专为安卓手机与墨水屏电纸书打造的 Z-Library 客户端。内置多源动态线路自动探测与无感切换，支持断点续传、在线试读、云端收藏同步与本地封面缓存，开箱即用。
+            专为安卓手机与墨水屏电纸书打造的开源找书与阅读客户端。支持多源动态线路自动探测、断点续传、在线试读与云端收藏同步，开箱即用。
           </p>
+
+          <div class="disclaimer-box" role="note" aria-label="免责声明">
+            <strong>免责声明：</strong>本项目为独立开发的非官方第三方开源客户端，<strong>未经 Z-Library 官方授权</strong>，与官方无任何隶属或合作关系。软件不存储、不提供任何图书资源，仅供个人学习与研究交流使用，请支持正版并遵守当地法律法规。
+          </div>
 
           <div class="download-box">
             <div class="segmented-row">
               <div class="seg-group" role="tablist" aria-label="选择版本类型">
                 <button class="seg-btn active" type="button" data-edition="android">普通彩色版（手机推荐）</button>
                 <button class="seg-btn" type="button" data-edition="kindle">墨水屏版（电纸书）</button>
-              </div>
-            </div>
-
-            <div class="channel-row">
-              <span>下载线路：</span>
-              <div class="channel-tabs" role="tablist" aria-label="选择下载渠道">
-                <button class="ch-btn active" type="button" data-channel="github">GitHub 直链</button>
-                <button class="ch-btn" type="button" data-channel="gitee">Gitee 国内镜像</button>
-                <button class="ch-btn" type="button" data-channel="netdisk">蓝奏云网盘</button>
               </div>
             </div>
 
@@ -79,21 +74,21 @@
                   <polyline points="7 10 12 15 17 10"></polyline>
                   <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
-                <span id="primary-download-label">直接下载 v0.3.3 · 手机正式版（64 位推荐）</span>
+                <span id="primary-download-label">GitHub 直接下载 v0.3.3 · 手机正式版</span>
               </a>
               <a class="btn-secondary" href="https://github.com/KingPenguinMan/xlib-android" target="_blank" rel="noopener noreferrer">
                 去 GitHub 点 Star
               </a>
             </div>
 
-            <div class="netdisk-banner" id="netdisk-banner">
-              <span>蓝奏云提取码：<strong>xlib</strong>（打开后选择对应架构 APK 即可）</span>
-              <button class="copy-pwd-btn" id="copy-netdisk-pwd" type="button">复制提取码</button>
-            </div>
-
             <div class="dl-meta">
               <span>文件：<code id="primary-filename">xlib-android-v0.3.3-arm64-v8a.apk</code></span>
               <button class="more-abis-toggle" id="more-abis-toggle" type="button" aria-expanded="false">其他架构 / 校验和 ▾</button>
+            </div>
+
+            <div class="dl-mirror-note">
+              安装包默认由 GitHub Releases 直出 · 如国内下载较慢，可前往
+              <a href="https://gitee.com/Gjbone/zlib-android/releases" target="_blank" rel="noopener noreferrer">Gitee 备用镜像</a>
             </div>
 
             <div class="more-abis" id="more-abis">
@@ -102,7 +97,7 @@
           </div>
 
           <div class="trust-line">
-            <span>✓ 官方 v3 签名无缝覆盖升级</span>
+            <span>✓ 统一正式 v3 签名无缝覆盖升级</span>
             <span>✓ 免登录搜书与在线试读</span>
             <span>✓ 源码公开透明</span>
           </div>
@@ -326,18 +321,18 @@
       <div class="container">
         <div class="section-header">
           <div class="section-label">Support Open Source</div>
-          <h2>支持两位业余开发者继续维护</h2>
-          <p>xlib 承诺永久免费、开源、无广告。你的每一份鼓励，都是我们继续找新线路、修补问题和打磨体验的动力。</p>
+          <h2>支持项目持续维护</h2>
+          <p>xlib 承诺永久免费、开源、无广告。你的每一份鼓励，都是项目持续优化体验、适配系统与维护线路的动力。</p>
         </div>
 
         <div class="support-grid">
           <div class="qr-card">
-            <h3>请开发者喝杯咖啡 ☕</h3>
-            <p>日常对抗防护墙、适配新系统与维护线路都需要投入业余时间。金额完全随意，不打赏也不影响任何功能。</p>
+            <h3>请喝杯咖啡 ☕</h3>
+            <p>日常维护线路、适配新系统与修补问题都需要持续投入时间与精力。金额完全随意，不打赏也不影响任何功能。</p>
             <div class="qr-frame">
               <img src="./tip_qr.png" alt="微信赞赏二维码" width="210" height="210">
             </div>
-            <div class="qr-caption">微信扫码赞赏开发者 · 金额随意</div>
+            <div class="qr-caption">微信扫码赞赏支持 · 金额随意</div>
             <a class="btn-secondary" href="./tip_qr.png" download="xlib_donate_qr.png">
               保存赞赏码到相册
             </a>
@@ -348,7 +343,7 @@
               <div>
                 <h3>点一颗免费的 Star，同样是最好的支持</h3>
                 <p>
-                  不方便打赏也没关系！在 GitHub 给 xlib 点一颗免费的 Star，能让更多爱看书的朋友搜到这个开源项目，也能鼓励我们持续更新更多实用功能。
+                  不方便打赏也没关系！在 GitHub 给 xlib 点一颗免费的 Star，能让更多爱看书的朋友搜到这个开源项目，也是项目持续更新的最大动力。
                 </p>
               </div>
               <div class="side-actions">
@@ -373,7 +368,7 @@
                   加入「一起读书」交流群
                 </a>
                 <a class="btn-secondary" href="https://gitee.com/Gjbone/zlib-android/releases" target="_blank" rel="noopener noreferrer">
-                  Gitee 镜像仓库
+                  Gitee 备用镜像
                 </a>
               </div>
             </div>
@@ -385,16 +380,15 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>xlib Android · 永久免费开源 · 无广告</span>
+      <span>xlib Android · 非官方第三方开源客户端（未经 Z-Library 官方授权）· 仅供学习交流</span>
       <div class="footer-links">
         <a href="https://github.com/KingPenguinMan/xlib-android" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://gitee.com/Gjbone/zlib-android/releases" target="_blank" rel="noopener noreferrer">Gitee</a>
         <a href="https://github.com/KingPenguinMan/xlib-android/releases" target="_blank" rel="noopener noreferrer">全部历史版本</a>
+        <a href="https://gitee.com/Gjbone/zlib-android/releases" target="_blank" rel="noopener noreferrer">Gitee 镜像</a>
       </div>
     </div>
   </footer>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="./app.js" defer></script>
 </body>
 </html>

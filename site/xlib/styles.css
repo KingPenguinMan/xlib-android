@@ -258,11 +258,30 @@ button {
 }
 
 .hero-lead {
-  margin: 0 0 24px;
-  font-size: 1rem;
+  margin: 0 0 16px;
+  font-size: 0.98rem;
   color: var(--ink-soft);
   max-width: 560px;
-  line-height: 1.76;
+  line-height: 1.72;
+}
+
+/* Unofficial Disclaimer Callout */
+.disclaimer-box {
+  margin: 0 0 18px;
+  padding: 10px 13px;
+  max-width: 590px;
+  border-radius: 11px;
+  background: var(--terracotta-tint);
+  border: 1px solid color-mix(in srgb, var(--terracotta) 26%, transparent);
+  border-left: 3px solid var(--terracotta);
+  font-size: 0.78rem;
+  line-height: 1.62;
+  color: var(--ink-soft);
+}
+
+.disclaimer-box strong {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 /* Download Control Panel */
@@ -279,7 +298,7 @@ button {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .seg-group {
@@ -306,41 +325,6 @@ button {
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-sm);
-}
-
-.channel-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 14px;
-  font-size: 0.82rem;
-  color: var(--ink-muted);
-}
-
-.channel-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ch-btn {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 0.8rem;
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 999px;
-  transition: all 0.15s ease;
-}
-
-.ch-btn.active {
-  border-color: var(--sage);
-  background: var(--sage-tint);
-  color: var(--sage);
-  font-weight: 600;
 }
 
 .primary-cta-row {
@@ -415,6 +399,23 @@ button {
   color: var(--ink-soft);
 }
 
+.dl-mirror-note {
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+
+.dl-mirror-note a {
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dl-mirror-note a:hover {
+  color: var(--sage);
+}
+
 .more-abis-toggle {
   border: none;
   background: transparent;
@@ -461,33 +462,6 @@ button {
   color: var(--sage);
   font-weight: 600;
   white-space: nowrap;
-}
-
-.netdisk-banner {
-  margin-top: 10px;
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--sage-tint);
-  font-size: 0.82rem;
-  color: var(--ink);
-}
-
-.netdisk-banner.visible {
-  display: flex;
-}
-
-.copy-pwd-btn {
-  border: 1px solid var(--sage);
-  background: var(--surface);
-  color: var(--sage);
-  font-size: 0.76rem;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 8px;
 }
 
 .trust-line {

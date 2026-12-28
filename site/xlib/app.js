@@ -1,9 +1,6 @@
 (() => {
   const GITHUB_REPO = 'KingPenguinMan/xlib-android';
   const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;
-  const GITEE_RELEASES = 'https://gitee.com/Gjbone/zlib-android/releases';
-  const NETDISK_URL = 'https://wward.lanzouw.com/b01i60kfsf';
-  const NETDISK_PWD = 'xlib';
 
   const FALLBACK_RELEASES = [
     {
@@ -53,18 +50,8 @@
 
   let releases = FALLBACK_RELEASES;
   let selectedEdition = 'android'; // 'android' | 'kindle'
-  let selectedChannel = 'github';  // 'github' | 'gitee' | 'netdisk'
 
   const $ = (id) => document.getElementById(id);
-
-  function showToast(msg) {
-    const el = $('toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.remove('show'), 2400);
-  }
 
   function latestRelease() {
     return releases.find((r) => !r.draft && !r.prerelease) || releases[0];
@@ -89,15 +76,6 @@
     const prefix = edition === 'kindle' ? 'xlib-kindle' : 'xlib-android';
     const fallbackName = `${prefix}-${tag}-${abi}.apk`;
     const asset = findAsset(release, edition, abi);
-    if (selectedChannel === 'netdisk') {
-      return { url: NETDISK_URL, name: `蓝奏云网盘（${fallbackName}）` };
-    }
-    if (selectedChannel === 'gitee') {
-      return {
-        url: GITEE_RELEASES,
-        name: asset ? asset.name : fallbackName
-      };
-    }
     return {
       url: asset ? asset.browser_download_url : `${GITHUB_URL}/releases/download/${tag}/${fallbackName}`,
       name: asset ? asset.name : fallbackName
@@ -114,22 +92,14 @@
     const cta = $('primary-download-btn');
     const ctaText = $('primary-download-label');
     const fileLabel = $('primary-filename');
-    const netdiskBanner = $('netdisk-banner');
 
     if (cta) cta.href = primary.url;
     if (ctaText) {
       const editionText = selectedEdition === 'kindle' ? '墨水屏版' : '手机正式版';
-      ctaText.textContent = selectedChannel === 'netdisk'
-        ? `前往蓝奏云下载 v${ver}（${editionText}）`
-        : selectedChannel === 'gitee'
-        ? `前往 Gitee 下载 v${ver}（${editionText}）`
-        : `直接下载 v${ver} · ${editionText}（64 位推荐）`;
+      ctaText.textContent = `GitHub 直接下载 v${ver} · ${editionText}`;
     }
     if (fileLabel) {
       fileLabel.textContent = primary.name;
-    }
-    if (netdiskBanner) {
-      netdiskBanner.classList.toggle('visible', selectedChannel === 'netdisk');
     }
 
     const abiList = $('abi-list');
@@ -297,16 +267,6 @@
       });
     });
 
-    document.querySelectorAll('[data-channel]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedChannel = btn.dataset.channel;
-        document.querySelectorAll('[data-channel]').forEach((b) =>
-          b.classList.toggle('active', b === btn)
-        );
-        renderDownloadPanel();
-      });
-    });
-
     const moreBtn = $('more-abis-toggle');
     const moreBox = $('more-abis');
     if (moreBtn && moreBox) {
@@ -314,18 +274,6 @@
         const open = moreBox.classList.toggle('open');
         moreBtn.setAttribute('aria-expanded', String(open));
         moreBtn.textContent = open ? '收起其他架构' : '其他架构 / 校验和 ▾';
-      });
-    }
-
-    const copyBtn = $('copy-netdisk-pwd');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(NETDISK_PWD);
-          showToast(`已复制提取码：${NETDISK_PWD}`);
-        } catch (_) {
-          showToast(`网盘提取码为：${NETDISK_PWD}`);
-        }
       });
     }
 

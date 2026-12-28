@@ -145,6 +145,30 @@ void main() {
   );
 
   test(
+    'fetchReleases ignores faster stale gcore CDN cache when fresher mirror arrives within grace window',
+    () async {
+      final releases = await fetchReleases(
+        writeCache: false,
+        secondaryGrace: const Duration(milliseconds: 300),
+        httpGetBytes: (url) async {
+          if (url.contains('gcore.jsdelivr.net')) {
+            // 模拟 gcore 边缘节点秒回滞后的 0.3.2 缓存
+            return Uint8List.fromList(utf8.encode(_releaseJson('v0.3.2')));
+          }
+          if (url.contains('fastly.jsdelivr.net')) {
+            // 模拟 fastly 慢 40ms 但返回最新 0.3.3
+            await Future<void>.delayed(const Duration(milliseconds: 40));
+            return Uint8List.fromList(utf8.encode(_releaseJson('v0.3.3')));
+          }
+          return null;
+        },
+      );
+      expect(releases, hasLength(1));
+      expect(releases.first.version, '0.3.3');
+    },
+  );
+
+  test(
     'fetchPatchManifest and fetchPatchBody succeed via jsDelivr mirror when raw fails',
     () async {
       final manifestJson = jsonEncode({

@@ -1239,13 +1239,20 @@ class ReaderController extends ChangeNotifier {
   bool bookmarked(Book book) =>
       bookmarks.any((b) => b.id == book.id || b.ref == book.ref);
 
-  /// 拉取 Gitee 上的版本历史（供「版本历史」页和更新检查用）。
+  /// 拉取版本历史（供「历史版本」页和更新检查用），防止滞后 CDN 将已有新版覆盖回旧版。
   Future<void> loadReleases() async {
     if (releasesLoading) return;
     releasesLoading = true;
     changed();
     try {
-      releases = await fetchReleases();
+      final fetched = await fetchReleases();
+      if (fetched.isNotEmpty) {
+        final currentBest = latestStableReleaseVersion(releases);
+        final fetchedBest = latestStableReleaseVersion(fetched);
+        if (currentBest.isEmpty || !isNewerVersion(currentBest, fetchedBest)) {
+          releases = fetched;
+        }
+      }
     } finally {
       releasesLoading = false;
       changed();

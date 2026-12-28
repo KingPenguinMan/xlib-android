@@ -289,7 +289,8 @@ List<AppRelease> _parseReleases(String text) {
       .toList();
 }
 
-String _latestStableVersion(List<AppRelease> list) {
+/// 找出版本列表里的最新稳定版版本号（跳过草稿和预发布）。
+String latestStableReleaseVersion(List<AppRelease> list) {
   var best = '';
   for (final r in list) {
     if (r.draft || r.prerelease) continue;
@@ -298,6 +299,29 @@ String _latestStableVersion(List<AppRelease> list) {
     }
   }
   return best;
+}
+
+int _releaseFeedPriority(String url) {
+  if (url.contains('raw.githubusercontent.com')) return 5;
+  if (url.contains('fastly.jsdelivr.net')) return 4;
+  if (url.contains('cdn.jsdelivr.net')) return 3;
+  if (url.contains('gitee.com')) return 2;
+  return 1; // gcore 等边缘缓存节点优先级最低
+}
+
+bool _isBetterReleaseFeed(
+  ({String url, String text, List<AppRelease> list}) candidate,
+  ({String url, String text, List<AppRelease> list}) current,
+) {
+  final candVer = latestStableReleaseVersion(candidate.list);
+  final currVer = latestStableReleaseVersion(current.list);
+  if (isNewerVersion(candVer, currVer)) return true;
+  if (isNewerVersion(currVer, candVer)) return false;
+  if (candidate.list.length != current.list.length) {
+    return candidate.list.length > current.list.length;
+  }
+  return _releaseFeedPriority(candidate.url) >
+      _releaseFeedPriority(current.url);
 }
 
 Future<T?> _raceFetch<T>(
@@ -336,25 +360,63 @@ Future<T?> _raceFetch<T>(
   return winner.future;
 }
 
-Future<({String text, List<AppRelease> list})?> _raceReleaseFeeds(
+/// 并发拉取多路版本源，首个合法响应到达后等待最多 [grace] 让其他镜像收尾，
+/// 在收到的全部合法清单里选「最新版本最高」的那份（避免滞后的 CDN 节点抢跑覆盖新版）。
+Future<({String url, String text, List<AppRelease> list})?>
+_collectFreshestReleaseFeed(
   List<String> urls,
-  Future<Uint8List?> Function(String url) getBytes,
-) =>
-    _raceFetch(urls, (bytes) {
+  Future<Uint8List?> Function(String url) getBytes, {
+  required Duration grace,
+}) async {
+  final valid = [
+    for (final url in urls)
+      if (Uri.tryParse(url)?.scheme == 'https') url,
+  ];
+  if (valid.isEmpty) return null;
+
+  ({String url, String text, List<AppRelease> list})? best;
+  final done = Completer<void>();
+  Timer? graceTimer;
+  var remaining = valid.length;
+
+  void finish() {
+    graceTimer?.cancel();
+    if (!done.isCompleted) done.complete();
+  }
+
+  for (final url in valid) {
+    unawaited(() async {
       try {
-        final text = utf8.decode(bytes);
-        final list = _parseReleases(text);
-        return list.isEmpty ? null : (text: text, list: list);
-      } catch (_) {
-        return null;
+        final bytes = await getBytes(url);
+        if (bytes != null && bytes.isNotEmpty) {
+          final text = utf8.decode(bytes);
+          final list = _parseReleases(text);
+          if (list.isNotEmpty) {
+            final entry = (url: url, text: text, list: list);
+            if (best == null || _isBetterReleaseFeed(entry, best!)) {
+              best = entry;
+            }
+            graceTimer ??= Timer(grace, finish);
+          }
+        }
+      } catch (e) {
+        debugPrint('[releases] fetch fail $url: $e');
+      } finally {
+        remaining--;
+        if (remaining == 0) finish();
       }
-    }, getBytes);
+    }());
+  }
+
+  await done.future;
+  return best;
+}
 
 /// 并发拉取版本列表：
-/// 1. GitHub 镜像组（3 路 jsDelivr CDN + raw）与 Gitee 静态清单并行竞速；
-///    一方返回后最多等待 [secondaryGrace] 让另一方收尾，取最新版本更高的那份。
-/// 2. 全部静态清单失败时并发拉取 GitHub / Gitee Releases API。
-/// 3. 离线或全部失败时回退本地缓存。
+/// 1. 全部静态清单（3 路 jsDelivr CDN + GitHub raw + Gitee）并行拉取，
+///    首个结果到达后最多等待 [secondaryGrace] 汇总其余镜像，始终取最新版本最高的那份；
+/// 2. 全部静态清单失败时并发拉取 GitHub / Gitee Releases API；
+/// 3. 离线或全部失败时回退本地缓存，且绝不让滞后 CDN 把更新的本地缓存覆写回旧版。
 Future<List<AppRelease>> fetchReleases({
   Future<Uint8List?> Function(String url)? httpGetBytes,
   bool writeCache = true,
@@ -370,66 +432,33 @@ Future<List<AppRelease>> fetchReleases({
     } catch (_) {}
   }
 
-  final githubFuture = _raceReleaseFeeds(releasesManifestGithubUrls, getBytes);
-  final giteeFuture = _raceReleaseFeeds(
-    const [releasesManifestGiteeUrl],
+  var chosen = await _collectFreshestReleaseFeed(
+    releasesManifestUrls,
     getBytes,
+    grace: secondaryGrace,
   );
-
-  ({String text, List<AppRelease> list})? githubRes;
-  ({String text, List<AppRelease> list})? giteeRes;
-  final firstReady = Completer<void>();
-
-  unawaited(
-    githubFuture.then((value) {
-      githubRes = value;
-      if (value != null && !firstReady.isCompleted) firstReady.complete();
-    }),
-  );
-  unawaited(
-    giteeFuture.then((value) {
-      giteeRes = value;
-      if (value != null && !firstReady.isCompleted) firstReady.complete();
-    }),
-  );
-  final bothDone = Future.wait([githubFuture, giteeFuture]).then((_) {
-    if (!firstReady.isCompleted) firstReady.complete();
-  });
-
-  await firstReady.future;
-  if (githubRes == null || giteeRes == null) {
-    try {
-      await bothDone.timeout(secondaryGrace);
-    } on TimeoutException {
-      // 另一源偏慢，不再阻塞用户，直接使用已拿到的清单。
-    }
-  }
-
-  ({String text, List<AppRelease> list})? chosen;
-  if (githubRes != null && giteeRes != null) {
-    final ghVer = _latestStableVersion(githubRes!.list);
-    final gtVer = _latestStableVersion(giteeRes!.list);
-    chosen = isNewerVersion(gtVer, ghVer) ? giteeRes : githubRes;
-  } else {
-    chosen = githubRes ?? giteeRes;
-  }
-
-  if (chosen != null) {
-    unawaited(saveCache(chosen.text));
-    return chosen.list;
-  }
 
   // 静态清单全挂：并发兜底官方 API。
-  final apiRes = await _raceReleaseFeeds(
+  chosen ??= await _collectFreshestReleaseFeed(
     const [
       '$giteeReleasesUrl?per_page=100&direction=desc',
       '$githubReleasesUrl?per_page=100',
     ],
     getBytes,
+    grace: secondaryGrace,
   );
-  if (apiRes != null) {
-    unawaited(saveCache(apiRes.text));
-    return apiRes.list;
+
+  if (chosen != null) {
+    if (writeCache) {
+      final cached = await loadCachedReleases();
+      final cachedVer = latestStableReleaseVersion(cached);
+      final chosenVer = latestStableReleaseVersion(chosen.list);
+      if (cachedVer.isNotEmpty && isNewerVersion(cachedVer, chosenVer)) {
+        return cached;
+      }
+    }
+    unawaited(saveCache(chosen.text));
+    return chosen.list;
   }
 
   // 网络不可用/被限流：读缓存兜底。

@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>xlib — 免费开源的 Z-Library 安卓客户端</title>
+  <meta name="description" content="xlib 是一款永久免费、开源、无广告的 Z-Library 安卓阅读与找书客户端。支持多源动态线路无感切换、断点续传、在线试读、云端收藏同步，提供普通彩色版与墨水屏专版。">
+  <link rel="icon" href="./logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="xlib 首页">
+        <img src="./logo.png" alt="xlib 图标" width="30" height="30">
+        <span>xlib</span>
+        <span class="brand-ver" id="nav-version">v0.3.3</span>
+      </a>
+
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#download">立即下载</a>
+        <a href="#features">核心特性</a>
+        <a href="#changelog">更新日志</a>
+        <a href="#support">赞赏与支持</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a class="btn-star-nav" id="nav-github-star" href="https://github.com/KingPenguinMan/xlib-android" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+          </svg>
+          <span>Star</span>
+          <span class="star-count" id="github-star-count" hidden></span>
+        </a>
+        <button class="btn-icon" id="theme-toggle-btn" type="button" aria-label="切换浅色或深色主题" title="切换深浅色">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" id="download">
+      <div class="container hero-grid">
+        <div>
+          <div class="hero-kicker">开源 · 免费 · 无广告 · Android</div>
+          <h1>把好书带在身边。</h1>
+          <p class="hero-lead">
+            专为安卓手机与墨水屏电纸书打造的 Z-Library 客户端。内置多源动态线路自动探测与无感切换，支持断点续传、在线试读、云端收藏同步与本地封面缓存，开箱即用。
+          </p>
+
+          <div class="download-box">
+            <div class="segmented-row">
+              <div class="seg-group" role="tablist" aria-label="选择版本类型">
+                <button class="seg-btn active" type="button" data-edition="android">普通彩色版（手机推荐）</button>
+                <button class="seg-btn" type="button" data-edition="kindle">墨水屏版（电纸书）</button>
+              </div>
+            </div>
+
+            <div class="channel-row">
+              <span>下载线路：</span>
+              <div class="channel-tabs" role="tablist" aria-label="选择下载渠道">
+                <button class="ch-btn active" type="button" data-channel="github">GitHub 直链</button>
+                <button class="ch-btn" type="button" data-channel="gitee">Gitee 国内镜像</button>
+                <button class="ch-btn" type="button" data-channel="netdisk">蓝奏云网盘</button>
+              </div>
+            </div>
+
+            <div class="primary-cta-row">
+              <a class="btn-primary" id="primary-download-btn" href="https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.3/xlib-android-v0.3.3-arm64-v8a.apk" target="_blank" rel="noopener noreferrer">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span id="primary-download-label">直接下载 v0.3.3 · 手机正式版（64 位推荐）</span>
+              </a>
+              <a class="btn-secondary" href="https://github.com/KingPenguinMan/xlib-android" target="_blank" rel="noopener noreferrer">
+                去 GitHub 点 Star
+              </a>
+            </div>
+
+            <div class="netdisk-banner" id="netdisk-banner">
+              <span>蓝奏云提取码：<strong>xlib</strong>（打开后选择对应架构 APK 即可）</span>
+              <button class="copy-pwd-btn" id="copy-netdisk-pwd" type="button">复制提取码</button>
+            </div>
+
+            <div class="dl-meta">
+              <span>文件：<code id="primary-filename">xlib-android-v0.3.3-arm64-v8a.apk</code></span>
+              <button class="more-abis-toggle" id="more-abis-toggle" type="button" aria-expanded="false">其他架构 / 校验和 ▾</button>
+            </div>
+
+            <div class="more-abis" id="more-abis">
+              <div class="abi-list" id="abi-list"></div>
+            </div>
+          </div>
+
+          <div class="trust-line">
+            <span>✓ 统一正式 v3 签名，旧版可直接覆盖升级</span>
+            <span>✓ 无需注册即可搜书、看简介与在线试读</span>
+            <span>✓ 完整源码公开透明</span>
+          </div>
+        </div>
+
+        <div class="phone-stage" aria-label="xlib 界面风格预览">
+          <div class="phone-frame">
+            <div class="phone-screen mode-classic" id="phone-screen">
+              <div class="mock-statusbar">
+                <span>09:41</span>
+                <span>5G · 98%</span>
+              </div>
+              <div class="mock-appbar">
+                <span class="mock-appbar-title">xlib</span>
+                <span class="mock-route-chip">自动 · 线路已连</span>
+              </div>
+              <div class="mock-tabs">
+                <span class="active">热门推荐</span>
+                <span>新书上架</span>
+                <span>文学小说</span>
+              </div>
+              <div class="mock-search">搜书名、作者或关键词</div>
+              <div class="mock-books">
+                <div class="mock-book">
+                  <div class="mock-cover cover-1"><span>局外人</span><small>EPUB</small></div>
+                  <div class="mock-book-title">局外人</div>
+                  <div class="mock-book-author">阿尔贝·加缪</div>
+                </div>
+                <div class="mock-book">
+                  <div class="mock-cover cover-2"><span>百年孤独</span><small>EPUB</small></div>
+                  <div class="mock-book-title">百年孤独</div>
+                  <div class="mock-book-author">加西亚·马尔克斯</div>
+                </div>
+                <div class="mock-book">
+                  <div class="mock-cover cover-3"><span>深入理解计算机系统</span><small>PDF</small></div>
+                  <div class="mock-book-title">深入理解计算机系统</div>
+                  <div class="mock-book-author">Randal E. Bryant</div>
+                </div>
+                <div class="mock-book">
+                  <div class="mock-cover cover-4"><span>人类简史</span><small>EPUB</small></div>
+                  <div class="mock-book-title">人类简史</div>
+                  <div class="mock-book-author">尤瓦尔·赫拉利</div>
+                </div>
+                <div class="mock-book">
+                  <div class="mock-cover cover-5"><span>悉达多</span><small>MOBI</small></div>
+                  <div class="mock-book-title">悉达多</div>
+                  <div class="mock-book-author">赫尔曼·黑塞</div>
+                </div>
+                <div class="mock-book">
+                  <div class="mock-cover cover-6"><span>三体全集</span><small>EPUB</small></div>
+                  <div class="mock-book-title">三体全集</div>
+                  <div class="mock-book-author">刘慈欣</div>
+                </div>
+              </div>
+              <div class="mock-dl-pill">
+                <span><strong>局外人.epub</strong> · 断点续传 100%</span>
+                <span style="font-weight:700">直接打开</span>
+              </div>
+              <div class="mock-bottomnav">
+                <span class="active">首页</span>
+                <span>书单</span>
+                <span>历史</span>
+                <span>微信读书</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="theme-switcher" role="group" aria-label="切换应用预览外观">
+            <button class="active" type="button" data-phone-mode="classic">经典纸感</button>
+            <button type="button" data-phone-mode="glass">液态玻璃</button>
+            <button type="button" data-phone-mode="eink">墨水屏</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-label">Core Experience</div>
+          <h2>为流畅找书与安静阅读打磨的每一处细节</h2>
+          <p>去掉繁杂弹窗与广告干扰，把精力都放在线路稳定、下载可靠和丝滑手感上。</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-num">01 / CONNECTIVITY</div>
+            <h3>多源动态线路，遇到拦截无感切换</h3>
+            <p>
+              启动即自动并发探测官方与云端社区维护的可用域名，支持个人专属域名优先接入；遇到防护墙或线路超时自动切到备用健康节点。检查更新与热补丁同样接入多路国内镜像。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-num">02 / DOWNLOADS</div>
+            <h3>断点续传与防重下载，省心省额度</h3>
+            <p>
+              内置下载队列支持随时暂停、恢复与 HTTP Range 断点续传，弱网中断无需重头来过；已下载过的图书直接显示「直接打开」，避免重复消耗每日下载额度。应用内更新同步校验 SHA-256。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-num">03 / DISCOVERY</div>
+            <h3>在线试读、未登录畅逛与云端同步</h3>
+            <p>
+              不登录也能顺畅搜书、查看简介、作者页、相似图书与同书其他格式，并可直接打开官方在线试读；登录后「我的收藏」与账号云端双向同步，换机不丢书。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-num">04 / CRAFT</div>
+            <h3>切页丝滑跟手，兼顾手机与墨水屏</h3>
+            <p>
+              首页书单与封面图本地缓存冷启动秒开；深度优化渲染与切页动画，支持左边缘右滑返回；提供经典纸感、液态玻璃与纯黑白零动画的墨水屏专版，还能自由导入 TTF/OTF 字体。
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-label">Changelog</div>
+          <h2>版本更新记录</h2>
+          <p>自动同步最新发版记录，每次发布新版本后页面即时更新。</p>
+        </div>
+
+        <div class="changelog-list" id="changelog-list"></div>
+      </div>
+    </section>
+
+    <section class="section" id="support">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-label">Support Open Source</div>
+          <h2>支持两位业余开发者继续维护</h2>
+          <p>xlib 承诺永久免费、开源、无广告。你的每一份鼓励，都是我们继续找新线路、修补问题和打磨体验的动力。</p>
+        </div>
+
+        <div class="support-grid">
+          <div class="qr-card">
+            <h3>请开发者喝杯咖啡 ☕</h3>
+            <p>日常对抗防护墙、适配新系统与维护线路都需要投入业余时间。金额完全随意，不打赏也不影响任何功能。</p>
+            <div class="qr-frame">
+              <img src="./tip_qr.png" alt="微信赞赏二维码" width="210" height="210">
+            </div>
+            <div class="qr-caption">微信扫码赞赏开发者 · 金额随意</div>
+            <a class="btn-secondary" href="./tip_qr.png" download="xlib_donate_qr.png">
+              保存赞赏码到相册
+            </a>
+          </div>
+
+          <div class="support-side">
+            <div class="side-card">
+              <div>
+                <h3>点一颗免费的 Star，同样是最好的支持</h3>
+                <p>
+                  不方便打赏也没关系！在 GitHub 给 xlib 点一颗免费的 Star，能让更多爱看书的朋友搜到这个开源项目，也能鼓励我们持续更新更多实用功能。
+                </p>
+              </div>
+              <div class="side-actions">
+                <a class="btn-primary" href="https://github.com/KingPenguinMan/xlib-android" target="_blank" rel="noopener noreferrer" style="flex:0 1 auto">
+                  前往 GitHub 点 Star
+                </a>
+                <a class="btn-secondary" href="https://github.com/KingPenguinMan/xlib-android/issues" target="_blank" rel="noopener noreferrer">
+                  反馈问题 / 提建议
+                </a>
+              </div>
+            </div>
+
+            <div class="side-card">
+              <div>
+                <h3>一起读书交流群 & 官方书库支持</h3>
+                <p>
+                  欢迎加入书友交流群一起交流找书技巧、第一时间获取新线路与更新动态；也欢迎在 App 内的捐赠页直达 Z-Library 官方捐款页面，支持书库长期运营并提升每日额度。
+                </p>
+              </div>
+              <div class="side-actions">
+                <a class="btn-secondary" href="https://qm.qq.com/q/lGu49c8YDY" target="_blank" rel="noopener noreferrer">
+                  加入「一起读书」交流群
+                </a>
+                <a class="btn-secondary" href="https://gitee.com/Gjbone/zlib-android/releases" target="_blank" rel="noopener noreferrer">
+                  Gitee 镜像仓库
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>xlib Android · 永久免费开源 · 无广告</span>
+      <div class="footer-links">
+        <a href="https://github.com/KingPenguinMan/xlib-android" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://gitee.com/Gjbone/zlib-android/releases" target="_blank" rel="noopener noreferrer">Gitee</a>
+        <a href="https://github.com/KingPenguinMan/xlib-android/releases" target="_blank" rel="noopener noreferrer">全部历史版本</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="./app.js" defer></script>
+</body>
+</html>

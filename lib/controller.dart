@@ -401,6 +401,8 @@ class ReaderController extends ChangeNotifier {
   bool favoriteBooklistsLoading = false;
   List<Book> recommendationBooks = [];
   bool recommendationsLoading = false;
+  bool homeBootstrapPending = false;
+  bool _recommendationsCachedOnly = false;
   int recommendationPage = 0, recommendationTotalPages = 1;
   bool recommendationHasMore = true;
 
@@ -694,6 +696,7 @@ class ReaderController extends ChangeNotifier {
     } catch (_) {
       say('部分本地信息无法恢复，请重新登录或选择下载目录');
     }
+    homeBootstrapPending = recommendationBooks.isEmpty;
     ready = true;
     changed();
     _timer = Timer.periodic(const Duration(seconds: 2), (_) {
@@ -701,10 +704,18 @@ class ReaderController extends ChangeNotifier {
     });
     final scan = probeRoutes();
     await (_firstRoute?.future ?? scan);
-    if (healthyCount > 0) unawaited(_refreshCachedHomeSections());
+    if (healthyCount > 0) {
+      unawaited(loadRecommendations(refresh: _recommendationsCachedOnly));
+      unawaited(_refreshCachedHomeSections());
+    } else {
+      await scan;
+      if (healthyCount == 0 && !recommendationsLoading) {
+        homeBootstrapPending = false;
+        changed();
+      }
+    }
     if (loggedIn && healthyCount > 0) unawaited(refreshPersonalDomains());
     if (loggedIn && healthyCount > 0) unawaited(loadProfile());
-    if (loggedIn && healthyCount > 0) unawaited(loadRecommendations());
     if (loggedIn && healthyCount > 0) unawaited(loadBookmarks(pushLocal: true));
     if (loggedIn && historyPage != null && healthyCount > 0) {
       unawaited(_hydrateHistoryCovers());
@@ -1978,6 +1989,16 @@ class ReaderController extends ChangeNotifier {
     } finally {
       if (!first.isCompleted) first.complete();
       probing = false;
+      if (ready &&
+          healthyCount > 0 &&
+          (recommendationBooks.isEmpty || _recommendationsCachedOnly) &&
+          !recommendationsLoading) {
+        unawaited(loadRecommendations(refresh: true));
+      } else if (healthyCount == 0 &&
+          recommendationBooks.isEmpty &&
+          !recommendationsLoading) {
+        homeBootstrapPending = false;
+      }
       changed();
     }
   }
@@ -2433,47 +2454,84 @@ class ReaderController extends ChangeNotifier {
   Future<void> loadRecommendations({bool refresh = false}) async {
     // 未登录也能看「热门」：走匿名搜索，首页不再是空的。
     if (recommendationsLoading) return;
-    if (refresh) {
-      recommendationPage = 0;
-      recommendationTotalPages = 1;
-      recommendationHasMore = true;
-      recommendationBooks = [];
-    }
-    if (!recommendationHasMore) return;
+    if (!refresh && !recommendationHasMore) return;
     recommendationsLoading = true;
     changed();
     try {
-      final requestedPage = recommendationPage + 1;
-      final result = loggedIn
-          ? await read((o, s) => api.search(o, s, '热门', requestedPage, '', ''))
-          : await readAnon(
-              (o) => api.search(o, null, '热门', requestedPage, '', ''),
-            );
-      final previousCount = recommendationBooks.length;
-      final seen = <String>{};
-      seen.addAll(recommendationBooks.map(_historyIdentity));
-      recommendationBooks = [
-        ...recommendationBooks,
-        ...result.books.where((book) => seen.add(_historyIdentity(book))),
-      ];
-      // 下拉刷新时打乱第一页，刷新完能看到新顺序。
-      if (refresh) {
-        recommendationBooks = [...recommendationBooks]..shuffle();
+      if (healthyCount == 0 && !probing) {
+        await probeRoutes();
       }
-      recommendationPage = result.page > recommendationPage
-          ? result.page
-          : requestedPage;
-      recommendationTotalPages = result.totalPages > 0
-          ? result.totalPages
-          : recommendationPage + (result.books.length >= 30 ? 1 : 0);
-      recommendationHasMore =
-          recommendationPage < recommendationTotalPages &&
-          result.books.isNotEmpty &&
-          recommendationBooks.length > previousCount;
+      final requestedPage = refresh ? 1 : recommendationPage + 1;
+      BookPage? result;
+      Object? lastError;
+      final maxAttempts = recommendationBooks.isEmpty ? 2 : 1;
+      for (var attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          final fetched = loggedIn
+              ? await read(
+                  (o, s) => api.search(o, s, '热门', requestedPage, '', ''),
+                )
+              : await readAnon(
+                  (o) => api.search(o, null, '热门', requestedPage, '', ''),
+                );
+          result = fetched;
+          if (fetched.books.isNotEmpty) break;
+        } catch (e) {
+          lastError = e;
+        }
+        if (attempt + 1 < maxAttempts && !_disposed) {
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        }
+      }
+      if (result == null) {
+        if (lastError != null) throw lastError;
+        return;
+      }
+      if (refresh) {
+        if (result.books.isNotEmpty) {
+          final seen = <String>{};
+          final next = result.books
+              .where((book) => seen.add(_historyIdentity(book)))
+              .toList();
+          // 下拉刷新时打乱第一页，刷新完能看到新顺序。
+          next.shuffle();
+          recommendationBooks = next;
+          recommendationPage = result.page > 0 ? result.page : 1;
+          recommendationTotalPages = result.totalPages > 0
+              ? result.totalPages
+              : (result.books.length >= 30 ? 2 : 1);
+          recommendationHasMore = recommendationPage < recommendationTotalPages;
+          _recommendationsCachedOnly = false;
+          unawaited(_saveHomeSectionsCache());
+        }
+      } else {
+        final previousCount = recommendationBooks.length;
+        final seen = <String>{};
+        seen.addAll(recommendationBooks.map(_historyIdentity));
+        recommendationBooks = [
+          ...recommendationBooks,
+          ...result.books.where((book) => seen.add(_historyIdentity(book))),
+        ];
+        recommendationPage = result.page > recommendationPage
+            ? result.page
+            : requestedPage;
+        recommendationTotalPages = result.totalPages > 0
+            ? result.totalPages
+            : recommendationPage + (result.books.length >= 30 ? 1 : 0);
+        recommendationHasMore =
+            recommendationPage < recommendationTotalPages &&
+            result.books.isNotEmpty &&
+            recommendationBooks.length > previousCount;
+        if (recommendationBooks.isNotEmpty) {
+          _recommendationsCachedOnly = false;
+          unawaited(_saveHomeSectionsCache());
+        }
+      }
     } catch (_) {
-      // Keep the home screen usable when recommendation search is unavailable.
-      recommendationHasMore = false;
+      // 网络波动时保留已恢复的缓存书单，避免页面突然变空。
+      if (recommendationBooks.isEmpty) recommendationHasMore = false;
     } finally {
+      homeBootstrapPending = false;
       recommendationsLoading = false;
       changed();
     }
@@ -2690,13 +2748,28 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  /// 冷启动先恢复上次缓存的首页分区书单，实现 0 等待首屏展示。
+  /// 冷启动先恢复上次缓存的首页分区与热门推荐书单，实现 0 等待首屏展示。
   Future<void> _restoreHomeSectionsCache() async {
     try {
       final file = await _homeSectionsCacheFile();
       if (file == null || !await file.exists()) return;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map) return;
+      final rawPopular = decoded['popular'];
+      if (rawPopular is List && recommendationBooks.isEmpty) {
+        final popular = rawPopular
+            .whereType<Map>()
+            .map((m) => Book.fromJson(Map<String, dynamic>.from(m)))
+            .where((b) => b.title.isNotEmpty)
+            .take(24)
+            .toList();
+        if (popular.isNotEmpty) {
+          recommendationBooks = popular;
+          recommendationPage = 1;
+          recommendationHasMore = true;
+          _recommendationsCachedOnly = true;
+        }
+      }
       final validIds = sections.map((s) => s.id).toSet();
       for (final entry in decoded.entries) {
         final id = '${entry.key}';
@@ -2722,6 +2795,12 @@ class ReaderController extends ChangeNotifier {
       final file = await _homeSectionsCacheFile();
       if (file == null) return;
       final payload = <String, dynamic>{};
+      if (recommendationBooks.isNotEmpty) {
+        payload['popular'] = recommendationBooks
+            .take(24)
+            .map((b) => b.toJson())
+            .toList();
+      }
       for (final entry in sectionBooks.entries) {
         if (entry.value.isEmpty) continue;
         payload[entry.key] = entry.value.take(24).map((b) => b.toJson()).toList();

@@ -328,10 +328,27 @@ class _SearchScreenState extends State<SearchScreen>
               ),
             ),
             ...[
-              if (c.recommendationsLoading && c.recommendationBooks.isEmpty)
-                const SliverFillRemaining(
+              if (c.recommendationBooks.isEmpty &&
+                  (c.recommendationsLoading ||
+                      c.probing ||
+                      c.homeBootstrapPending))
+                SliverFillRemaining(
                   hasScrollBody: false,
-                  child: Center(child: CircularProgressIndicator()),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 14),
+                        Text(
+                          c.probing ? '正在连接线路…' : '正在加载热门书籍…',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 )
               else if (c.recommendationBooks.isEmpty)
                 SliverFillRemaining(
@@ -5852,7 +5869,26 @@ class _SectionGridTabState extends State<SectionGridTab> {
                 ),
               ),
             ),
-            if (error.isNotEmpty)
+            if (books.isEmpty && (loading || c.probing))
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(),
+                      const SizedBox(height: 14),
+                      Text(
+                        c.probing ? '正在连接线路…' : '正在加载分类书籍…',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else if (error.isNotEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyState(
@@ -5864,16 +5900,12 @@ class _SectionGridTabState extends State<SectionGridTab> {
                 ),
               )
             else if (books.isEmpty)
-              SliverFillRemaining(
+              const SliverFillRemaining(
                 hasScrollBody: false,
-                child: Center(
-                  child: loading
-                      ? const CircularProgressIndicator()
-                      : EmptyState(
-                          icon: Icons.search_off_rounded,
-                          title: '暂无内容',
-                          message: '换个分类看看，或者下拉重新加载。',
-                        ),
+                child: EmptyState(
+                  icon: Icons.search_off_rounded,
+                  title: '暂无内容',
+                  message: '换个分类看看，或者下拉重新加载。',
                 ),
               )
             else ...[

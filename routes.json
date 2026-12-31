@@ -1,19 +1,19 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-30T11:25:41Z",
+  "updatedAt": "2026-12-31T11:44:18Z",
   "source": "github-actions",
   "hosts": [
     "zlib.bz",
     "z-library.website",
-    "zliba.ru",
     "z-lib.by",
-    "z-library.qa",
+    "zliba.ru",
     "libb.la",
-    "z-lib.gd",
+    "z-library.qa",
     "articles.sk",
+    "library-access.sk",
     "article.sk",
     "z-library.ec",
-    "library-access.sk",
+    "z-lib.gd",
     "z-lib.gl"
   ]
 }

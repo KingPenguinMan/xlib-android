@@ -1,5 +1,43 @@
 [
   {
+    "tag_name": "v0.3.4",
+    "name": "xlib 0.3.4",
+    "body": "# xlib 0.3.4 正式版\n\n本次更新重点解决了搜索页下载进度查看、传统三键导航栏遮挡、历史下载记录加载不全等高频反馈问题，并将微信读书功能升级为可自由开关的独立模块。\n\n## 修复与改进\n\n- **搜索页下载横幅与任务切换**：搜索结果页底部恢复「下载中…」实时进度条与边缘悬浮球；新增底部「搜索结果 / 下载任务」双栏切换，切来切去不丢搜索词、筛选项与滚动位置，点横幅「查看」即可直达下载列表；弹出输入法时底栏自动隐藏不遮挡。\n- **三大金刚导航栏全面适配**：修复传统三键系统导航栏（返回 / 主页 / 多任务）下底栏、悬浮下载条、更新进度条以及详情、线路、设置、下载列表等页面底部被遮挡或重复留白的问题，并统一系统导航栏底色与图标对比度。\n- **微信读书支持按需开关**：在「我的 → 设置 → 微信读书」新增总开关及独立子开关，可分别控制首页底栏和搜索页是否显示微信读书入口，关闭后立即生效并持久保存。\n- **历史下载记录加载不全修复**：修复账户历史记录经常只停留在第一页的问题，补全服务端多格式分页字段解析并提高单页拉取条数，修复同名不同作者图书被误去重的问题；历史页与侧边栏「账户下载历史」弹窗均支持自动续加载与一键「加载全部」。\n\n## 支持我们继续维护 ☕\n\nxlib 承诺**永久免费、开源、无广告**。日常线路维护、系统适配与问题修复都需要持续投入时间：\n\n- 如果 xlib 帮到了你，欢迎在应用内 **「我的 → 设置 → 捐赠」** 一键保存赞赏码请喝杯咖啡（金额随意，点一下即可直达微信扫一扫）；\n- 也欢迎去 [GitHub 仓库](https://github.com/KingPenguinMan/xlib-android) 点一颗免费的 **Star**，让更多爱看书的朋友看到这个开源项目！\n\n## 下载\n\n**普通彩色版**\n- `xlib-android-v0.3.4-arm64-v8a.apk`（绝大多数现代 64 位手机，推荐）\n- `xlib-android-v0.3.4-armeabi-v7a.apk`（老款 32 位手机）\n- `xlib-android-v0.3.4-x86_64.apk`（电脑安卓模拟器）\n\n**墨水屏专版（Kindle / 电纸书）**\n- `xlib-kindle-v0.3.4-arm64-v8a.apk`\n- `xlib-kindle-v0.3.4-armeabi-v7a.apk`\n- `xlib-kindle-v0.3.4-x86_64.apk`\n\n全部安装包采用统一正式共享 v3 签名，**旧版用户可直接覆盖安装，数据不会丢失**。校验和见 `SHA256SUMS.txt`。",
+    "created_at": "2027-01-02T17:20:00+08:00",
+    "prerelease": false,
+    "draft": false,
+    "assets": [
+      {
+        "name": "xlib-android-v0.3.4-arm64-v8a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-android-v0.3.4-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-android-v0.3.4-armeabi-v7a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-android-v0.3.4-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-android-v0.3.4-x86_64.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-android-v0.3.4-x86_64.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.4-arm64-v8a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-kindle-v0.3.4-arm64-v8a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.4-armeabi-v7a.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-kindle-v0.3.4-armeabi-v7a.apk"
+      },
+      {
+        "name": "xlib-kindle-v0.3.4-x86_64.apk",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-kindle-v0.3.4-x86_64.apk"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "browser_download_url": "https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/SHA256SUMS.txt"
+      }
+    ]
+  },
+  {
     "tag_name": "v0.3.3",
     "name": "xlib 0.3.3",
     "body": "# xlib 0.3.3 正式版\n\n本次更新是一次全方位的流畅度与稳定性大升级，重点解决了线路不稳定、在线试读失败、切页掉帧等问题，并全新整理了设置与同步体验。\n\n## 核心升级\n\n- **切页更丝滑**：彻底优化了底部切换、主题渲染与液态玻璃动效，消除切页掉帧，二级页面支持左边缘右滑返回。\n- **线路更稳、直连更快**：新增多源云端动态线路与自动并发探测，遇到拦截或超时无感切线；检查更新与热补丁接入国内多路高速镜像，免梯子也能秒级获取。\n- **断点续传与防重下载**：图书下载支持暂停、继续与断点续传，已下载过的图书直接显示「直接打开」避免重复耗额度；应用内更新同样支持断点续传与 SHA-256 完整性校验。\n- **在线试读与未登录畅逛**：全面修复在线试读打不开的问题；未登录状态下也能顺畅搜索、看简介、逛作者页、查看相似推荐并直接在线试读；注册页内置打开且完成后自动登录，支持找回密码。\n- **云端收藏同步 & 搜索筛选**：我的收藏升级为双向云端同步，换设备不丢藏书；搜索新增仅中文、格式、年份与排序筛选；详情页支持切换同书其他格式版本。\n- **首页秒开与全新设置页**：首页栏目与封面图接入本地缓存，启动秒开且更省流量；独立「设置」页面清晰收纳外观、下载、缓存清理、线路与历史版本。\n\n## 支持我们继续维护 ☕\n\nxlib 由两位开发者在业余时间共同维护，**永久免费、开源、无广告**。日常寻找可用线路、对抗防护墙、适配系统与修补问题都需要投入不少时间与精力：\n\n- 如果 xlib 帮到了你，欢迎在应用内 **「我的 → 设置 → 捐赠」** 一键保存赞赏码请我们喝杯咖啡（金额随意，点一下即可直达微信扫一扫）；\n- 不方便打赏也没关系，去 [GitHub 仓库](https://github.com/KingPenguinMan/xlib-android) 点一颗免费的 **Star**，就能让更多爱看书的朋友看到它，这也是我们持续更新的最大动力！\n- 捐赠页底部也保留了 Z-Library 官方捐款直达入口，支持书库官方运营并提升每日下载额度。\n\n## 下载\n\n**普通彩色版**\n- `xlib-android-v0.3.3-arm64-v8a.apk`（绝大多数现代 64 位手机，推荐）\n- `xlib-android-v0.3.3-armeabi-v7a.apk`（老款 32 位手机）\n- `xlib-android-v0.3.3-x86_64.apk`（电脑安卓模拟器）\n\n**墨水屏专版（Kindle / 电纸书）**\n- `xlib-kindle-v0.3.3-arm64-v8a.apk`\n- `xlib-kindle-v0.3.3-armeabi-v7a.apk`\n- `xlib-kindle-v0.3.3-x86_64.apk`\n\n本次全部安装包已采用正式共享签名轮换，**官方 0.3.2 及之前版本用户可直接覆盖安装，数据不会丢失**。校验和见 `SHA256SUMS.txt`。",

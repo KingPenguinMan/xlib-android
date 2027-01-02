@@ -274,6 +274,12 @@ class ReaderController extends ChangeNotifier {
   bool hideSupportPrompt = false;
   int completedDownloadsTotal = 0;
   bool pendingSupportPrompt = false;
+  bool wereadEnabled = true;
+  bool showWereadTab = true;
+  bool showWereadSearch = true;
+  bool get effectiveShowWereadTab => wereadEnabled && showWereadTab;
+  bool get effectiveShowWereadSearch => wereadEnabled && showWereadSearch;
+  bool historyLoadingAll = false;
   List<AppRelease> releases = [];
   bool releasesLoading = false;
 
@@ -545,6 +551,9 @@ class ReaderController extends ChangeNotifier {
       hideUpdatePrompt = settings['hideUpdatePrompt'] == true;
       hideSupportPrompt = settings['hideSupportPrompt'] == true;
       completedDownloadsTotal = intValue(settings['completedDownloadsTotal']);
+      wereadEnabled = settings['wereadEnabled'] != false;
+      showWereadTab = settings['showWereadTab'] != false;
+      showWereadSearch = settings['showWereadSearch'] != false;
       version = await native.appVersion();
       automatic = settings['automatic'] != false;
       theme = ThemeMode.values.firstWhere(
@@ -737,6 +746,9 @@ class ReaderController extends ChangeNotifier {
     'hideUpdatePrompt': hideUpdatePrompt,
     'hideSupportPrompt': hideSupportPrompt,
     'completedDownloadsTotal': completedDownloadsTotal,
+    'wereadEnabled': wereadEnabled,
+    'showWereadTab': showWereadTab,
+    'showWereadSearch': showWereadSearch,
     'automatic': automatic,
     'origin': activeOrigin,
     'theme': theme.name,
@@ -1054,15 +1066,43 @@ class ReaderController extends ChangeNotifier {
     _loadedRemoteFonts.add(font.id);
   }
 
+  Future<void> setWereadEnabled(bool enabled) async {
+    if (wereadEnabled == enabled) return;
+    wereadEnabled = enabled;
+    if (!effectiveShowWereadTab && tabNotifier.value == 3) {
+      tabNotifier.value = 0;
+    }
+    changed();
+    await persist();
+  }
+
+  Future<void> setShowWereadTab(bool show) async {
+    if (showWereadTab == show) return;
+    showWereadTab = show;
+    if (!effectiveShowWereadTab && tabNotifier.value == 3) {
+      tabNotifier.value = 0;
+    }
+    changed();
+    await persist();
+  }
+
+  Future<void> setShowWereadSearch(bool show) async {
+    if (showWereadSearch == show) return;
+    showWereadSearch = show;
+    changed();
+    await persist();
+  }
+
   void setTab(int tab) {
-    if (tabNotifier.value != tab) {
-      tabNotifier.value = tab;
+    final target = (tab == 3 && !effectiveShowWereadTab) ? 0 : tab;
+    if (tabNotifier.value != target) {
+      tabNotifier.value = target;
     }
     // 0 首页 / 1 书单 / 2 历史 / 3 微信读书
-    if (tab == 1 && loggedIn && booklistPage == null) {
+    if (target == 1 && loggedIn && booklistPage == null) {
       unawaited(loadBooklists());
     }
-    if (tab == 2 && loggedIn && historyPage == null) unawaited(loadHistory());
+    if (target == 2 && loggedIn && historyPage == null) unawaited(loadHistory());
   }
 
   Future<void> cancelDownload(String id) async {
@@ -2982,12 +3022,14 @@ class ReaderController extends ChangeNotifier {
         });
       final books = ordered.map((entry) => entry.value).toList();
       final currentPage = page > result.page ? page : result.page;
-      final noNewPage = page > 1 && newBooks == 0;
+      final noNewPage = result.books.isEmpty || (page > 1 && newBooks == 0);
       final totalPages = noNewPage
           ? currentPage
           : result.totalPages > currentPage
           ? result.totalPages
-          : (result.books.length >= 30 ? currentPage + 1 : currentPage);
+          : (result.totalPages == 0 && result.books.isNotEmpty)
+          ? currentPage + 1
+          : currentPage;
       historyPage = BookPage(books, currentPage, totalPages);
       _saveHistoryCache();
       unawaited(_hydrateHistoryCovers());
@@ -3000,6 +3042,32 @@ class ReaderController extends ChangeNotifier {
         _historyRefreshPending = false;
         unawaited(loadHistory());
       }
+    }
+  }
+
+  /// 连续拉取剩余全部下载历史页（最多 [maxPages] 页），解决历史记录多页时手动翻页繁琐或加载不全的问题。
+  Future<void> loadAllHistory({int maxPages = 50}) async {
+    if (!loggedIn || historyLoadingAll) return;
+    historyLoadingAll = true;
+    changed();
+    try {
+      if (historyPage == null) {
+        await loadHistory(page: 1);
+      }
+      var fetched = 0;
+      while (!_disposed && loggedIn && fetched < maxPages) {
+        final current = historyPage;
+        if (current == null || current.page >= current.totalPages) break;
+        final nextPage = current.page + 1;
+        await loadHistory(page: nextPage);
+        fetched++;
+        if (historyError.isNotEmpty) break;
+        final after = historyPage;
+        if (after == null || after.page < nextPage) break;
+      }
+    } finally {
+      historyLoadingAll = false;
+      changed();
     }
   }
 
@@ -3041,7 +3109,14 @@ class ReaderController extends ChangeNotifier {
         .trim();
     if (normalizedTitle.isNotEmpty) {
       final ext = book.extension.trim().toLowerCase();
-      return ext.isEmpty ? 'title:$normalizedTitle' : 'title:$normalizedTitle|$ext';
+      final author = book.author
+          .toLowerCase()
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final base = ext.isEmpty
+          ? 'title:$normalizedTitle'
+          : 'title:$normalizedTitle|$ext';
+      return author.isEmpty ? base : '$base|$author';
     }
     return book.id.isNotEmpty ? 'id:${book.id}' : 'ref:${book.ref}';
   }
@@ -3247,7 +3322,7 @@ class ReaderController extends ChangeNotifier {
     final books = [...page.books];
     var changedAny = false;
     final indexes = [
-      for (var i = 0; i < books.length && i < 50; i++)
+      for (var i = 0; i < books.length && i < 200; i++)
         if (books[i].cover.isEmpty && books[i].downloadable) i,
     ];
     if (indexes.isEmpty) return;

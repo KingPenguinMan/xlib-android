@@ -962,27 +962,50 @@ class _ReaderAppState extends State<ReaderApp> {
         final scaler = scale == 1.0
             ? mq.textScaler
             : TextScaler.linear((mq.textScaler.scale(16) / 16) * scale);
-        return MediaQuery(
-          data: mq.copyWith(textScaler: scaler),
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: RepaintBoundary(
-                  child: _ThemeBackdrop(
-                    style: _themeKey.themeStyle,
-                    glassTint: _themeKey.glassTint,
-                    glassGradient: _themeKey.glassGradient,
+        final activeTheme = Theme.of(context);
+        final isDark = activeTheme.brightness == Brightness.dark;
+        final navBarColor =
+            !einkMode &&
+                (_themeKey.themeStyle == 'glass' ||
+                    _themeKey.themeStyle == 'qq' ||
+                    _themeKey.themeStyle == 'cute')
+            ? Colors.transparent
+            : activeTheme.colorScheme.surface;
+        final overlayStyle =
+            (isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+                .copyWith(
+                  statusBarColor: Colors.transparent,
+                  systemNavigationBarColor: navBarColor,
+                  systemNavigationBarDividerColor: Colors.transparent,
+                  systemNavigationBarIconBrightness: isDark
+                      ? Brightness.light
+                      : Brightness.dark,
+                  systemNavigationBarContrastEnforced: false,
+                );
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: MediaQuery(
+            data: mq.copyWith(textScaler: scaler),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: RepaintBoundary(
+                    child: _ThemeBackdrop(
+                      style: _themeKey.themeStyle,
+                      glassTint: _themeKey.glassTint,
+                      glassGradient: _themeKey.glassGradient,
+                    ),
                   ),
                 ),
-              ),
-              ?child,
-              Positioned(
-                left: 12,
-                right: 12,
-                bottom: 56,
-                child: _GlobalUpdateBar(c: controller),
-              ),
-            ],
+                ?child,
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 64 + mq.padding.bottom,
+                  child: _GlobalUpdateBar(c: controller),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1079,6 +1102,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   String _lastHost = '';
   bool _lastLoggedIn = false;
   bool _lastHistoryLoading = false;
+  bool _lastShowWereadTab = true;
 
   ReaderController get c => widget.controller;
   @override
@@ -1099,6 +1123,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _lastHost = c.host;
     _lastLoggedIn = c.loggedIn;
     _lastHistoryLoading = c.historyLoading;
+    _lastShowWereadTab = c.effectiveShowWereadTab;
   }
 
   bool _shellSnapshotChanged() =>
@@ -1109,7 +1134,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _lastAutomatic != c.automatic ||
       _lastHost != c.host ||
       _lastLoggedIn != c.loggedIn ||
-      _lastHistoryLoading != c.historyLoading;
+      _lastHistoryLoading != c.historyLoading ||
+      _lastShowWereadTab != c.effectiveShowWereadTab;
 
   void _onTabChanged() {
     if (!mounted) return;
@@ -1309,17 +1335,23 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           children: [
             ValueListenableBuilder<int>(
               valueListenable: c.tabNotifier,
-              builder: (context, tab, _) => _FadeIndexedStack(
-                index: tab,
-                children: [
-                  _searchTab,
-                  _booklistsTab,
-                  _historyTab,
-                  _wereadVisited
-                      ? (_wereadTab ??= WereadScreen(controller: widget.weread))
-                      : const SizedBox.shrink(),
-                ],
-              ),
+              builder: (context, tab, _) {
+                final showWeread = c.effectiveShowWereadTab;
+                final safeTab = (!showWeread && tab >= 3) ? 0 : tab;
+                return _FadeIndexedStack(
+                  index: safeTab,
+                  children: [
+                    _searchTab,
+                    _booklistsTab,
+                    _historyTab,
+                    showWeread && _wereadVisited
+                        ? (_wereadTab ??= WereadScreen(
+                            controller: widget.weread,
+                          ))
+                        : const SizedBox.shrink(),
+                  ],
+                );
+              },
             ),
             DownloadEdgeHandle(controller: c),
           ],
@@ -1379,6 +1411,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           ValueListenableBuilder<int>(
             valueListenable: c.tabNotifier,
             builder: (context, tab, _) {
+              final showWeread = c.effectiveShowWereadTab;
+              final safeTab = (!showWeread && tab >= 3) ? 0 : tab;
               final navigationBar = NavigationBar(
                 height: navStyle == 'business' ? 48 : (floatingNav ? 56 : 52),
                 backgroundColor: switch (navStyle) {
@@ -1400,56 +1434,58 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   _ => colors.primaryContainer.withValues(alpha: .68),
                 },
                 labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-                selectedIndex: tab,
+                selectedIndex: safeTab,
                 onDestinationSelected: _selectTab,
-                destinations: const [
-                  NavigationDestination(
+                destinations: [
+                  const NavigationDestination(
                     icon: Icon(Icons.menu_book_outlined),
                     selectedIcon: Icon(Icons.menu_book_rounded),
                     label: '首页',
                   ),
-                  NavigationDestination(
+                  const NavigationDestination(
                     icon: Icon(Icons.collections_bookmark_outlined),
                     selectedIcon: Icon(Icons.collections_bookmark_rounded),
                     label: '书单',
                   ),
-                  NavigationDestination(
+                  const NavigationDestination(
                     icon: Icon(Icons.history_outlined),
                     selectedIcon: Icon(Icons.history_rounded),
                     label: '历史',
                   ),
-                  NavigationDestination(
-                    icon: Icon(Icons.auto_stories_outlined),
-                    selectedIcon: Icon(Icons.auto_stories_rounded),
-                    label: '微信读书',
-                  ),
+                  if (showWeread)
+                    const NavigationDestination(
+                      icon: Icon(Icons.auto_stories_outlined),
+                      selectedIcon: Icon(Icons.auto_stories_rounded),
+                      label: '微信读书',
+                    ),
                 ],
               );
               final bottomBar = navStyle == 'glass' && !einkMode
                   ? _GlassNavBar(
-                      selectedIndex: tab,
+                      selectedIndex: safeTab,
                       onSelected: _selectTab,
-                      items: const [
-                        _GlassNavItem(
+                      items: [
+                        const _GlassNavItem(
                           Icons.menu_book_outlined,
                           Icons.menu_book_rounded,
                           '首页',
                         ),
-                        _GlassNavItem(
+                        const _GlassNavItem(
                           Icons.collections_bookmark_outlined,
                           Icons.collections_bookmark_rounded,
                           '书单',
                         ),
-                        _GlassNavItem(
+                        const _GlassNavItem(
                           Icons.history_outlined,
                           Icons.history_rounded,
                           '历史',
                         ),
-                        _GlassNavItem(
-                          Icons.auto_stories_outlined,
-                          Icons.auto_stories_rounded,
-                          '微信读书',
-                        ),
+                        if (showWeread)
+                          const _GlassNavItem(
+                            Icons.auto_stories_outlined,
+                            Icons.auto_stories_rounded,
+                            '微信读书',
+                          ),
                       ],
                     )
                   : navigationBar;
@@ -1532,7 +1568,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(radius),
-            child: bar,
+            child: MediaQuery.removePadding(
+              context: context,
+              removeBottom: true,
+              child: bar,
+            ),
           ),
         ),
       );
@@ -1996,6 +2036,12 @@ class _GlassNavBarState extends State<_GlassNavBar>
   @override
   void didUpdateWidget(covariant _GlassNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.items.length != widget.items.length) {
+      final maxIdx = (widget.items.length - 1).clamp(0, 10).toDouble();
+      if (_pos.value > maxIdx) {
+        _pos.value = widget.selectedIndex.toDouble().clamp(0.0, maxIdx);
+      }
+    }
     if (oldWidget.selectedIndex != widget.selectedIndex && !_pressed) {
       final target = widget.selectedIndex.toDouble();
       // 点击/拖动时已经启动弹簧并立即提交切换，这里不要重复起一次。

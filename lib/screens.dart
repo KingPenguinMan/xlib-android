@@ -403,7 +403,9 @@ class _SearchScreenState extends State<SearchScreen>
                     14,
                     0,
                     14,
-                    20 + MediaQuery.paddingOf(context).bottom,
+                    20 +
+                        MediaQuery.paddingOf(context).bottom +
+                        _floatingNavClearance(c),
                   ),
                   sliver: SliverToBoxAdapter(
                     child: LayoutBuilder(
@@ -457,6 +459,14 @@ class _SearchScreenState extends State<SearchScreen>
   }
 }
 
+double _floatingNavClearance(ReaderController c) =>
+    !einkMode &&
+        (c.themeStyle == 'glass' ||
+            c.themeStyle == 'qq' ||
+            c.themeStyle == 'cute')
+    ? 76.0
+    : 0.0;
+
 class SearchPage extends StatefulWidget {
   final ReaderController controller;
   final WereadController weread;
@@ -470,6 +480,7 @@ class _SearchPageState extends State<SearchPage> {
   final focus = FocusNode();
   final _scroll = ScrollController();
   bool _showActions = false;
+  int _tab = 0; // 0: 搜索结果, 1: 下载任务
   SearchScope scope = SearchScope.all;
   WereadController get weread => widget.weread;
 
@@ -502,21 +513,32 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  void _selectTab(int index) {
+    if (index == 1) focus.unfocus();
+    if (_tab == index) return;
+    setState(() => _tab = index);
+  }
+
   /// 按选中的来源发起搜索。选「全部」时两个源并行，互不阻塞。
   Future<void> submit() async {
     focus.unfocus();
+    if (_tab != 0) setState(() => _tab = 0);
     final text = input.text.trim();
     if (text.isEmpty) return;
-    if (scope == SearchScope.weread && !weread.connected) {
+    final wereadSearchEnabled = widget.controller.effectiveShowWereadSearch;
+    final effectiveScope = wereadSearchEnabled ? scope : SearchScope.zlib;
+    if (effectiveScope == SearchScope.weread && !weread.connected) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('微信读书还没有登录，暂时不可用。请先到「微信读书」页扫码连接。')),
       );
       return;
     }
     final tasks = <Future<void>>[];
-    if (scope != SearchScope.weread) tasks.add(widget.controller.search(text));
+    if (effectiveScope != SearchScope.weread) {
+      tasks.add(widget.controller.search(text));
+    }
     // 「全部」但微信读书未连接时静默跳过，顶部已有说明，不再报错。
-    if (scope != SearchScope.zlib && weread.connected) {
+    if (effectiveScope != SearchScope.zlib && weread.connected) {
       tasks.add(weread.search(text));
     }
     _toTop();
@@ -525,47 +547,50 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 搜索来源选择栏。微信读书未连接时给出明确提示，不让人白点。
   Widget _scopeBar() {
+    final wereadSearchEnabled = widget.controller.effectiveShowWereadSearch;
+    final effectiveScope = wereadSearchEnabled ? scope : SearchScope.zlib;
     final connected = weread.connected;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              ChoiceChip(
-                label: const Text('全部'),
-                selected: scope == SearchScope.all,
-                onSelected: (_) => setState(() => scope = SearchScope.all),
-              ),
-              ChoiceChip(
-                label: const Text('xlib'),
-                selected: scope == SearchScope.zlib,
-                onSelected: (_) => setState(() => scope = SearchScope.zlib),
-              ),
-              ChoiceChip(
-                label: Text(connected ? '微信读书' : '微信读书 · 未登录'),
-                selected: scope == SearchScope.weread,
-                onSelected: (_) {
-                  if (!connected) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('微信读书还没有登录，暂时不可用。请先到「微信读书」页扫码连接。'),
-                      ),
-                    );
-                    return;
-                  }
-                  setState(() => scope = SearchScope.weread);
-                },
-              ),
-            ],
+        if (wereadSearchEnabled)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ChoiceChip(
+                  label: const Text('全部'),
+                  selected: scope == SearchScope.all,
+                  onSelected: (_) => setState(() => scope = SearchScope.all),
+                ),
+                ChoiceChip(
+                  label: const Text('xlib'),
+                  selected: scope == SearchScope.zlib,
+                  onSelected: (_) => setState(() => scope = SearchScope.zlib),
+                ),
+                ChoiceChip(
+                  label: Text(connected ? '微信读书' : '微信读书 · 未登录'),
+                  selected: scope == SearchScope.weread,
+                  onSelected: (_) {
+                    if (!connected) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('微信读书还没有登录，暂时不可用。请先到「微信读书」页扫码连接。'),
+                        ),
+                      );
+                      return;
+                    }
+                    setState(() => scope = SearchScope.weread);
+                  },
+                ),
+              ],
+            ),
           ),
-        ),
-        if (scope != SearchScope.weread)
+        if (effectiveScope != SearchScope.weread)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
             child: SingleChildScrollView(
@@ -695,7 +720,7 @@ class _SearchPageState extends State<SearchPage> {
               ),
             ),
           ),
-        if (scope != SearchScope.zlib && !connected)
+        if (wereadSearchEnabled && effectiveScope != SearchScope.zlib && !connected)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 4, 6, 0),
             child: Row(
@@ -723,8 +748,22 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _goWeread() {
-    Navigator.of(context).pop();
-    widget.controller.setTab(3);
+    if (widget.controller.effectiveShowWereadTab) {
+      Navigator.of(context).pop();
+      widget.controller.setTab(3);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('微信读书')),
+          body: SafeArea(
+            top: false,
+            child: WereadScreen(controller: weread),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -732,254 +771,349 @@ class _SearchPageState extends State<SearchPage> {
     final c = widget.controller;
     return AnimatedBuilder(
       animation: Listenable.merge([c, weread]),
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(
-          titleSpacing: 0,
-          title: TextField(
-            controller: input,
-            focusNode: focus,
-            autofocus: true,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => submit(),
-            decoration: const InputDecoration(
-              hintText: '搜书名、作者或关键词',
-              isDense: true,
-            ),
-          ),
-          actions: [
-            IconButton(
-              tooltip: '搜索',
-              icon: const Icon(Icons.search),
-              onPressed: submit,
-            ),
-          ],
-        ),
-        body: SafeArea(
-          child: Stack(
-            children: [
-              CustomScrollView(
-                controller: _scroll,
-                slivers: [
-                  SliverToBoxAdapter(child: _scopeBar()),
-                  if (c.recent.isNotEmpty && c.searchPage == null)
-                    SliverPadding(
-                      padding: const EdgeInsets.all(14),
-                      sliver: SliverToBoxAdapter(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                const Expanded(child: Text('搜索历史')),
-                                TextButton(
-                                  onPressed: c.clearRecent,
-                                  child: const Text('清空'),
-                                ),
-                              ],
-                            ),
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                for (final q in c.recent)
-                                  InputChip(
-                                    label: Text(q),
-                                    deleteButtonTooltipMessage: '删除搜索记录',
-                                    onDeleted: () => c.removeRecent(q),
-                                    onPressed: () {
-                                      input.text = q;
-                                      submit();
-                                    },
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  if (scope != SearchScope.weread && c.searching)
-                    const SliverToBoxAdapter(child: LinearProgressIndicator()),
-                  if (scope != SearchScope.weread && c.searchError.isNotEmpty)
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-                      sliver: SliverToBoxAdapter(
-                        child: ErrorPanel(
-                          message: c.searchError,
-                          onRetry: () => c.search(input.text),
-                        ),
-                      ),
-                    ),
-                  if (scope != SearchScope.weread && c.searchPage != null) ...[
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(14, 6, 10, 0),
-                      sliver: SliverToBoxAdapter(
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '搜索结果',
-                                style: Theme.of(context).textTheme.titleLarge,
+      builder: (context, _) {
+        final wereadSearchEnabled = c.effectiveShowWereadSearch;
+        final effectiveScope = wereadSearchEnabled ? scope : SearchScope.zlib;
+        final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+        final activeDownloads =
+            c.downloads.where((d) => d.active).length +
+            c.resolvingDownloads.length;
+        final colors = Theme.of(context).colorScheme;
+        final searchResultsView = Stack(
+          children: [
+            CustomScrollView(
+              controller: _scroll,
+              slivers: [
+                SliverToBoxAdapter(child: _scopeBar()),
+                if (c.recent.isNotEmpty && c.searchPage == null)
+                  SliverPadding(
+                    padding: const EdgeInsets.all(14),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Expanded(child: Text('搜索历史')),
+                              TextButton(
+                                onPressed: c.clearRecent,
+                                child: const Text('清空'),
                               ),
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              for (final q in c.recent)
+                                InputChip(
+                                  label: Text(q),
+                                  deleteButtonTooltipMessage: '删除搜索记录',
+                                  onDeleted: () => c.removeRecent(q),
+                                  onPressed: () {
+                                    input.text = q;
+                                    submit();
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (effectiveScope != SearchScope.weread && c.searching)
+                  const SliverToBoxAdapter(child: LinearProgressIndicator()),
+                if (effectiveScope != SearchScope.weread &&
+                    c.searchError.isNotEmpty)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: ErrorPanel(
+                        message: c.searchError,
+                        onRetry: () => c.search(input.text),
+                      ),
+                    ),
+                  ),
+                if (effectiveScope != SearchScope.weread &&
+                    c.searchPage != null) ...[
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 10, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '搜索结果',
+                              style: Theme.of(context).textTheme.titleLarge,
                             ),
+                          ),
+                          Text(
+                            '${c.searchPage!.books.length} 本',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (c.searchPage!.books.isEmpty)
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: EmptyState(
+                        icon: Icons.search_off_rounded,
+                        title: '没有找到相关图书',
+                        message: '换个关键词再试试。',
+                      ),
+                    ),
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      0,
+                      16,
+                      c.searchPage!.totalPages > c.searchPage!.page
+                          ? 16
+                          : 28 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    sliver: SliverList.separated(
+                      itemCount: c.searchPage!.books.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final book = c.searchPage!.books[index];
+                        return BookTile(
+                          book,
+                          downloaded: c.isBookDownloaded(book),
+                          onTap: () => showBookDetails(context, c, book),
+                          trailing: BookAction(book: book, controller: c),
+                        );
+                      },
+                    ),
+                  ),
+                  if (c.searchPage!.totalPages > c.searchPage!.page)
+                    SliverPadding(
+                      padding: EdgeInsets.only(
+                        bottom: 28 + MediaQuery.paddingOf(context).bottom,
+                      ),
+                      sliver: SliverToBoxAdapter(
+                        child: Center(
+                          child: OutlinedButton.icon(
+                            onPressed: c.searching
+                                ? null
+                                : () => c.search(
+                                    c.query,
+                                    page: c.searchPage!.page + 1,
+                                  ),
+                            icon: const Icon(Icons.arrow_downward_rounded),
+                            label: Text('加载第 ${c.searchPage!.page + 1} 页'),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+                if (wereadSearchEnabled &&
+                    effectiveScope != SearchScope.zlib &&
+                    (weread.searchBooks.isNotEmpty ||
+                        weread.searching ||
+                        weread.searchError.isNotEmpty)) ...[
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(14, 20, 10, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.auto_stories_outlined,
+                            size: 17,
+                            color: Color(0xff2f7d4f),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '微信读书',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ),
+                          if (weread.searching)
+                            const Padding(
+                              padding: EdgeInsets.only(right: 6),
+                              child: SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            )
+                          else
                             Text(
-                              '${c.searchPage!.books.length} 本',
+                              '${weread.searchBooks.length} 本',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
-                          ],
-                        ),
+                        ],
                       ),
                     ),
-                    if (c.searchPage!.books.isEmpty)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: EmptyState(
-                          icon: Icons.search_off_rounded,
-                          title: '没有找到相关图书',
-                          message: '换个关键词再试试。',
+                  ),
+                  if (weread.searchError.isNotEmpty)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                      sliver: SliverToBoxAdapter(
+                        child: ErrorPanel(
+                          message: weread.searchError,
+                          onRetry: () => weread.search(input.text),
                         ),
                       ),
+                    )
+                  else
                     SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        0,
+                        12,
+                        28 + MediaQuery.paddingOf(context).bottom,
+                      ),
                       sliver: SliverList.separated(
-                        itemCount: c.searchPage!.books.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemCount:
+                            weread.searchBooks.length +
+                            (weread.searchHasMore ? 1 : 0),
+                        separatorBuilder: (_, _) => const SizedBox(height: 2),
                         itemBuilder: (context, index) {
-                          final book = c.searchPage!.books[index];
-                          return BookTile(
-                            book,
-                            downloaded: c.isBookDownloaded(book),
-                            onTap: () => showBookDetails(context, c, book),
-                            trailing: BookAction(book: book, controller: c),
+                          if (index >= weread.searchBooks.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 16,
+                              ),
+                              child: Center(
+                                child: OutlinedButton.icon(
+                                  onPressed: weread.loadMoreSearch,
+                                  icon: const Icon(
+                                    Icons.arrow_downward_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('加载更多'),
+                                ),
+                              ),
+                            );
+                          }
+                          final book = weread.searchBooks[index];
+                          return WereadResultTile(
+                            book: book,
+                            onTap: () => openWereadBook(
+                              context,
+                              weread,
+                              book.bookInfo.bookId,
+                              initial: book.bookInfo,
+                            ),
                           );
                         },
                       ),
                     ),
-                    if (c.searchPage!.totalPages > c.searchPage!.page)
-                      SliverPadding(
-                        padding: EdgeInsets.only(
-                          bottom: 28 + MediaQuery.paddingOf(context).bottom,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: Center(
-                            child: OutlinedButton.icon(
-                              onPressed: c.searching
-                                  ? null
-                                  : () => c.search(
-                                      c.query,
-                                      page: c.searchPage!.page + 1,
-                                    ),
-                              icon: const Icon(Icons.arrow_downward_rounded),
-                              label: Text('加载第 ${c.searchPage!.page + 1} 页'),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                  if (scope != SearchScope.zlib &&
-                      (weread.searchBooks.isNotEmpty ||
-                          weread.searching ||
-                          weread.searchError.isNotEmpty)) ...[
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(14, 20, 10, 0),
-                      sliver: SliverToBoxAdapter(
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.auto_stories_outlined,
-                              size: 17,
-                              color: Color(0xff2f7d4f),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                '微信读书',
-                                style: Theme.of(context).textTheme.titleLarge,
-                              ),
-                            ),
-                            if (weread.searching)
-                              const Padding(
-                                padding: EdgeInsets.only(right: 6),
-                                child: SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                ),
-                              )
-                            else
-                              Text(
-                                '${weread.searchBooks.length} 本',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (weread.searchError.isNotEmpty)
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-                        sliver: SliverToBoxAdapter(
-                          child: ErrorPanel(
-                            message: weread.searchError,
-                            onRetry: () => weread.search(input.text),
-                          ),
-                        ),
-                      )
-                    else
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-                        sliver: SliverList.separated(
-                          itemCount:
-                              weread.searchBooks.length +
-                              (weread.searchHasMore ? 1 : 0),
-                          separatorBuilder: (_, _) => const SizedBox(height: 2),
-                          itemBuilder: (context, index) {
-                            if (index >= weread.searchBooks.length) {
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 16,
-                                ),
-                                child: Center(
-                                  child: OutlinedButton.icon(
-                                    onPressed: weread.loadMoreSearch,
-                                    icon: const Icon(
-                                      Icons.arrow_downward_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('加载更多'),
-                                  ),
-                                ),
-                              );
-                            }
-                            final book = weread.searchBooks[index];
-                            return WereadResultTile(
-                              book: book,
-                              onTap: () => openWereadBook(
-                                context,
-                                weread,
-                                book.bookInfo.bookId,
-                                initial: book.bookInfo,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                  ],
                 ],
+              ],
+            ),
+            DownloadEdgeHandle(controller: c),
+            Positioned(
+              right: 16,
+              bottom: 16,
+              child: ScrollQuickActions(
+                visible: _showActions,
+                tag: 'search',
+                onTop: _toTop,
               ),
-              Positioned(
-                right: 16,
-                bottom: 16,
-                child: ScrollQuickActions(
-                  visible: _showActions,
-                  tag: 'search',
-                  onTop: _toTop,
+            ),
+          ],
+        );
+
+        return PopScope(
+          canPop: _tab == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _tab != 0) _selectTab(0);
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              titleSpacing: 0,
+              title: TextField(
+                controller: input,
+                focusNode: focus,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onTap: () {
+                  if (_tab != 0) _selectTab(0);
+                },
+                onSubmitted: (_) => submit(),
+                decoration: const InputDecoration(
+                  hintText: '搜书名、作者或关键词',
+                  isDense: true,
                 ),
               ),
-            ],
+              actions: [
+                IconButton(
+                  tooltip: '搜索',
+                  icon: const Icon(Icons.search),
+                  onPressed: submit,
+                ),
+              ],
+            ),
+            body: SafeArea(
+              top: false,
+              bottom: keyboardOpen,
+              child: IndexedStack(
+                index: _tab,
+                children: [
+                  searchResultsView,
+                  DownloadsScreen(
+                    controller: c,
+                    onGoFindBooks: () {
+                      _selectTab(0);
+                      focus.requestFocus();
+                    },
+                  ),
+                ],
+              ),
+            ),
+            bottomNavigationBar: keyboardOpen
+                ? null
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_tab == 0)
+                        MediaQuery.removePadding(
+                          context: context,
+                          removeBottom: true,
+                          child: DownloadProgressBar(
+                            controller: c,
+                            onView: () => _selectTab(1),
+                          ),
+                        ),
+                      NavigationBar(
+                        height: 52,
+                        backgroundColor: colors.surface,
+                        indicatorColor: colors.primary.withValues(alpha: .12),
+                        labelBehavior:
+                            NavigationDestinationLabelBehavior.alwaysShow,
+                        selectedIndex: _tab,
+                        onDestinationSelected: _selectTab,
+                        destinations: [
+                          const NavigationDestination(
+                            icon: Icon(Icons.search_outlined),
+                            selectedIcon: Icon(Icons.search_rounded),
+                            label: '搜索结果',
+                          ),
+                          NavigationDestination(
+                            icon: Badge.count(
+                              count: activeDownloads,
+                              isLabelVisible: activeDownloads > 0,
+                              child: const Icon(Icons.download_outlined),
+                            ),
+                            selectedIcon: Badge.count(
+                              count: activeDownloads,
+                              isLabelVisible: activeDownloads > 0,
+                              child: const Icon(Icons.download_rounded),
+                            ),
+                            label: '下载任务',
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1320,7 +1454,12 @@ class _DownloadEdgeHandleState extends State<DownloadEdgeHandle> {
 
 class DownloadProgressBar extends StatelessWidget {
   final ReaderController controller;
-  const DownloadProgressBar({super.key, required this.controller});
+  final VoidCallback? onView;
+  const DownloadProgressBar({
+    super.key,
+    required this.controller,
+    this.onView,
+  });
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller,
@@ -1376,15 +1515,17 @@ class DownloadProgressBar extends StatelessWidget {
             onPressed: () => c.setDownloadBarHidden(true),
           ),
           TextButton(
-            onPressed: () => showModalBottomSheet<void>(
-              context: context,
-              isScrollControlled: true,
-              useSafeArea: true,
-              builder: (_) => FractionallySizedBox(
-                heightFactor: .92,
-                child: DownloadsScreen(controller: c),
-              ),
-            ),
+            onPressed:
+                onView ??
+                () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (_) => FractionallySizedBox(
+                    heightFactor: .92,
+                    child: DownloadsScreen(controller: c),
+                  ),
+                ),
             child: const Text('查看'),
           ),
         ],
@@ -1392,33 +1533,36 @@ class DownloadProgressBar extends StatelessWidget {
     );
 
     if (glass) {
-      // 液态玻璃主题：下载条做成一枚悬浮的透明玻璃胶囊，不遮挡下方内容。
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? .30 : .10),
-                blurRadius: 20,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(22),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(22),
-                  color: colors.surface.withValues(alpha: .12),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: dark ? .20 : .45),
-                  ),
+      // 液态玻璃主题：下载条做成一枚悬浮的透明玻璃胶囊，并避让底部系统导航栏。
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: dark ? .30 : .10),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
                 ),
-                child: content,
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(22),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(22),
+                    color: colors.surface.withValues(alpha: .12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: dark ? .20 : .45),
+                    ),
+                  ),
+                  child: content,
+                ),
               ),
             ),
           ),
@@ -1433,7 +1577,12 @@ enum _DownloadFilter { all, active, completed }
 
 class DownloadsScreen extends StatefulWidget {
   final ReaderController controller;
-  const DownloadsScreen({super.key, required this.controller});
+  final VoidCallback? onGoFindBooks;
+  const DownloadsScreen({
+    super.key,
+    required this.controller,
+    this.onGoFindBooks,
+  });
   @override
   State<DownloadsScreen> createState() => _DownloadsScreenState();
 }
@@ -1496,7 +1645,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   title: '还没有下载',
                   message: '搜索图书后点击下载，文件会保存到你设置的目录。',
                   action: '去找书',
-                  onAction: () => controller.setTab(0),
+                  onAction: widget.onGoFindBooks ?? () => controller.setTab(0),
                 ),
               ],
             )
@@ -1514,7 +1663,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ],
             )
           : ListView.separated(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                8,
+                12,
+                20 + MediaQuery.paddingOf(context).bottom,
+              ),
               itemCount: visible.length,
               separatorBuilder: (_, __) => const SizedBox(height: 6),
               itemBuilder: (context, index) {
@@ -1770,6 +1924,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
     }
     final page = c.visibleHistoryPage;
+    if (page != null &&
+        page.page < page.totalPages &&
+        !c.historyLoading &&
+        !c.historyLoadingAll) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        final current = c.historyPage;
+        if (current != null &&
+            current.page < current.totalPages &&
+            !c.historyLoading &&
+            _scroll.position.maxScrollExtent <= 0) {
+          unawaited(c.loadHistory(page: current.page + 1));
+        }
+      });
+    }
     return Stack(
       children: [
         NotificationListener<ScrollNotification>(
@@ -1793,13 +1962,54 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(14, 10, 14, 2),
                     sliver: SliverToBoxAdapter(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          alignment: Alignment.centerLeft,
-                        ),
-                        icon: const Icon(Icons.search),
-                        label: const Text('在历史记录中搜索'),
-                        onPressed: _openSearch,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              alignment: Alignment.centerLeft,
+                            ),
+                            icon: const Icon(Icons.search),
+                            label: const Text('在历史记录中搜索'),
+                            onPressed: _openSearch,
+                          ),
+                          if (page.books.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 6, 0, 2),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      page.page < page.totalPages
+                                          ? '已加载 ${page.books.length} 条记录（还有更多）'
+                                          : '共 ${page.books.length} 条下载记录',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                  if (page.page < page.totalPages)
+                                    TextButton(
+                                      onPressed:
+                                          c.historyLoading ||
+                                              c.historyLoadingAll
+                                          ? null
+                                          : () => c.loadAllHistory(),
+                                      child: Text(
+                                        c.historyLoadingAll
+                                            ? '正在加载全部…'
+                                            : '加载全部',
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -1977,7 +2187,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       if (page.page < page.totalPages)
                         SliverPadding(
                           padding: EdgeInsets.only(
-                            bottom: 28 + MediaQuery.paddingOf(context).bottom,
+                            bottom:
+                                28 +
+                                MediaQuery.paddingOf(context).bottom +
+                                _floatingNavClearance(c),
                           ),
                           sliver: SliverToBoxAdapter(
                             child: Center(
@@ -2336,7 +2549,9 @@ class _PublicBooklistsState extends State<_PublicBooklists> {
                       14,
                       8,
                       14,
-                      20 + MediaQuery.paddingOf(context).bottom,
+                      20 +
+                          MediaQuery.paddingOf(context).bottom +
+                          _floatingNavClearance(c),
                     ),
                     child: OutlinedButton(
                       onPressed: c.booklistsLoading ? null : _more,
@@ -2499,7 +2714,9 @@ class _FavoriteBooklistsState extends State<_FavoriteBooklists> {
               14,
               8,
               14,
-              20 + MediaQuery.paddingOf(context).bottom,
+              20 +
+                  MediaQuery.paddingOf(context).bottom +
+                  _floatingNavClearance(c),
             ),
             children: [
               if (c.favoriteBooklistsLoading && page == null)
@@ -2591,7 +2808,9 @@ class _MyBooklistsState extends State<_MyBooklists> {
               14,
               8,
               14,
-              20 + MediaQuery.paddingOf(context).bottom,
+              20 +
+                  MediaQuery.paddingOf(context).bottom +
+                  _floatingNavClearance(c),
             ),
             children: [
               Row(
@@ -3639,7 +3858,12 @@ class SettingsPage extends StatelessWidget {
       body: AnimatedBuilder(
         animation: c,
         builder: (context, _) => ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            4,
+            16,
+            28 + MediaQuery.paddingOf(context).bottom,
+          ),
           children: [
             _sectionTitle(context, '显示与外观'),
             _groupCard([
@@ -3650,6 +3874,32 @@ class SettingsPage extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showTheme(context, c),
               ),
+            ]),
+            _sectionTitle(context, '微信读书'),
+            _groupCard([
+              SwitchListTile(
+                secondary: const Icon(Icons.auto_stories_outlined),
+                title: const Text('启用微信读书'),
+                subtitle: const Text('作为可选功能，关闭后隐藏底栏与搜索联动'),
+                value: c.wereadEnabled,
+                onChanged: (v) => unawaited(c.setWereadEnabled(v)),
+              ),
+              if (c.wereadEnabled) ...[
+                SwitchListTile(
+                  secondary: const Icon(Icons.view_carousel_outlined),
+                  title: const Text('底栏显示「微信读书」'),
+                  subtitle: const Text('控制首页下方导航栏是否显示微信读书入口'),
+                  value: c.showWereadTab,
+                  onChanged: (v) => unawaited(c.setShowWereadTab(v)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.manage_search_rounded),
+                  title: const Text('搜索页显示「微信读书」'),
+                  subtitle: const Text('控制搜索栏目是否显示微信读书来源选项'),
+                  value: c.showWereadSearch,
+                  onChanged: (v) => unawaited(c.setShowWereadSearch(v)),
+                ),
+              ],
             ]),
             _sectionTitle(context, '下载与存储'),
             _groupCard([
@@ -4206,7 +4456,12 @@ class _BookDetailsSheetState extends State<BookDetailsSheet> {
   Widget build(BuildContext context) => FractionallySizedBox(
     heightFactor: .92,
     child: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(22, 4, 22, 28),
+      padding: EdgeInsets.fromLTRB(
+        22,
+        4,
+        22,
+        28 + MediaQuery.paddingOf(context).bottom,
+      ),
       child: SelectionArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4727,14 +4982,51 @@ Future<void> showHistory(BuildContext context, ReaderController c) {
               message: '完成下载后，账户历史会在这里显示。',
             );
           } else {
-            content = ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
-              itemCount: page.books.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, i) => BookTile(
-                page.books[i],
-                onTap: () => showBookDetails(context, c, page.books[i]),
-                showDownloadDate: true,
+            final hasMore = page.page < page.totalPages;
+            content = NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                final current = c.historyPage;
+                if (notification.metrics.axis == Axis.vertical &&
+                    notification.metrics.extentAfter < 300 &&
+                    current != null &&
+                    current.page < current.totalPages &&
+                    !c.historyLoading) {
+                  unawaited(c.loadHistory(page: current.page + 1));
+                }
+                return false;
+              },
+              child: ListView.separated(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  4,
+                  16,
+                  22 + MediaQuery.paddingOf(context).bottom,
+                ),
+                itemCount: page.books.length + (hasMore ? 1 : 0),
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, i) {
+                  if (i >= page.books.length) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Center(
+                        child: OutlinedButton.icon(
+                          onPressed: c.historyLoading
+                              ? null
+                              : () => c.loadHistory(page: page.page + 1),
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: Text(
+                            c.historyLoading ? '加载中…' : '加载更多历史记录',
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                  return BookTile(
+                    page.books[i],
+                    onTap: () => showBookDetails(context, c, page.books[i]),
+                    showDownloadDate: true,
+                  );
+                },
               ),
             );
           }
@@ -4742,10 +5034,25 @@ Future<void> showHistory(BuildContext context, ReaderController c) {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-                child: Text(
-                  '账户下载历史',
-                  style: Theme.of(context).textTheme.headlineSmall,
+                padding: const EdgeInsets.fromLTRB(24, 0, 16, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        page == null || page.books.isEmpty
+                            ? '账户下载历史'
+                            : '账户下载历史（${page.books.length}）',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                    ),
+                    if (page != null && page.page < page.totalPages)
+                      TextButton(
+                        onPressed: c.historyLoading || c.historyLoadingAll
+                            ? null
+                            : () => c.loadAllHistory(),
+                        child: Text(c.historyLoadingAll ? '加载中…' : '加载全部'),
+                      ),
+                  ],
                 ),
               ),
               if (c.historyError.isNotEmpty)

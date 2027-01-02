@@ -1065,7 +1065,7 @@ class LibraryApi {
   Future<BookPage> history(String origin, Session session, int page) async {
     final r = await transport.request(
       origin,
-      '/eapi/user/book/downloaded?page=$page&limit=30',
+      '/eapi/user/book/downloaded?page=$page&limit=50',
       session: session,
     );
     return _resolveCovers(BookPage.fromJson(decode(r), page), origin);

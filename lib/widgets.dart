@@ -618,7 +618,9 @@ class _LoginSheetState extends State<LoginSheet> {
           24,
           4,
           24,
-          24 + MediaQuery.viewInsetsOf(context).bottom,
+          24 +
+              MediaQuery.viewInsetsOf(context).bottom +
+              MediaQuery.paddingOf(context).bottom,
         ),
         child: Form(
           key: form,
@@ -1349,7 +1351,12 @@ Future<void> showRoutes(
             if (c.probing) const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  8,
+                  16,
+                  24 + MediaQuery.paddingOf(context).bottom,
+                ),
                 children: [
                   for (final r in activeRoutes) ...[
                     _buildRouteCard(context, c, r),

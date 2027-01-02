@@ -4,6 +4,26 @@
 
   const FALLBACK_RELEASES = [
     {
+      tag_name: 'v0.3.4',
+      name: 'xlib 0.3.4',
+      created_at: '2027-01-02T17:20:00+08:00',
+      body: [
+        '- **搜索页下载横幅与任务切换**：搜索结果页底部恢复「下载中…」实时进度条与悬浮球，新增「搜索结果 / 下载任务」双栏切换，输入法弹起时自动隐藏不遮挡。',
+        '- **三大金刚导航栏全面适配**：修复传统三键系统导航栏下底栏、悬浮下载条、更新进度条及各类弹窗底部的遮挡问题，并统一导航栏底色与图标对比度。',
+        '- **微信读书支持按需开关**：在「设置 → 微信读书」新增总开关及底栏、搜索页独立开关，关闭后立即生效并持久保存。',
+        '- **历史下载记录加载不全修复**：补全多格式分页解析与单页条数上限，修复同名不同作者书籍被误去重，支持自动续加载与一键「加载全部」。'
+      ].join('\n'),
+      assets: [
+        { name: 'xlib-android-v0.3.4-arm64-v8a.apk', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-android-v0.3.4-arm64-v8a.apk' },
+        { name: 'xlib-android-v0.3.4-armeabi-v7a.apk', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-android-v0.3.4-armeabi-v7a.apk' },
+        { name: 'xlib-android-v0.3.4-x86_64.apk', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-android-v0.3.4-x86_64.apk' },
+        { name: 'xlib-kindle-v0.3.4-arm64-v8a.apk', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-kindle-v0.3.4-arm64-v8a.apk' },
+        { name: 'xlib-kindle-v0.3.4-armeabi-v7a.apk', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-kindle-v0.3.4-armeabi-v7a.apk' },
+        { name: 'xlib-kindle-v0.3.4-x86_64.apk', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/xlib-kindle-v0.3.4-x86_64.apk' },
+        { name: 'SHA256SUMS.txt', browser_download_url: 'https://github.com/KingPenguinMan/xlib-android/releases/download/v0.3.4/SHA256SUMS.txt' }
+      ]
+    },
+    {
       tag_name: 'v0.3.3',
       name: 'xlib 0.3.3',
       created_at: '2026-12-28T01:55:00+08:00',

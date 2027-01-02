@@ -265,20 +265,57 @@ class BookPage {
   final int page, totalPages;
   const BookPage(this.books, this.page, this.totalPages);
   factory BookPage.fromJson(Map<String, dynamic> j, int requested) {
-    final p = j['pagination'] is Map ? j['pagination'] as Map : {};
-    final current = intValue(
-      p['current'] ?? p['current_page'] ?? p['page'],
+    final p = j['pagination'] is Map ? j['pagination'] as Map : j;
+    final rawBooks = (j['books'] ?? j['data'] ?? j['items']) as List? ?? [];
+    final books = rawBooks
+        .whereType<Map>()
+        .map((b) => Book.fromJson(Map<String, dynamic>.from(b)))
+        .toList();
+    final currentRaw = intValue(
+      p['current'] ?? p['current_page'] ?? p['currentPage'] ?? p['page'],
       requested,
     );
-    final total = intValue(p['total_pages'] ?? p['totalPages'] ?? p['pages']);
-    return BookPage(
-      (j['books'] as List? ?? [])
-          .whereType<Map>()
-          .map((b) => Book.fromJson(Map<String, dynamic>.from(b)))
-          .toList(),
-      current > 0 ? current : requested,
-      total,
+    final current = currentRaw > 0 ? currentRaw : requested;
+    var total = intValue(
+      p['total_pages'] ??
+          p['totalPages'] ??
+          p['pages'] ??
+          p['last_page'] ??
+          p['lastPage'],
     );
+    if (total <= 0) {
+      final totalItems = intValue(
+        p['total_items'] ??
+            p['totalItems'] ??
+            p['total_count'] ??
+            p['totalCount'] ??
+            p['total'],
+      );
+      final limit = intValue(
+        p['limit'] ?? p['per_page'] ?? p['perPage'] ?? p['page_size'],
+      );
+      if (totalItems > 0) {
+        final pageSize = limit > 0
+            ? limit
+            : (books.isNotEmpty ? books.length : 0);
+        if (pageSize > 0) {
+          total = (totalItems + pageSize - 1) ~/ pageSize;
+        }
+      }
+    }
+    final next = intValue(p['next'] ?? p['next_page'] ?? p['nextPage']);
+    if (next > current && next > total) {
+      total = next;
+    }
+    final hasNext =
+        p['has_next'] == true ||
+        p['hasNext'] == true ||
+        p['has_more'] == true ||
+        p['hasMore'] == true;
+    if (hasNext && total <= current) {
+      total = current + 1;
+    }
+    return BookPage(books, current, total);
   }
 }
 
